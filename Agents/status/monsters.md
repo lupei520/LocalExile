@@ -161,7 +161,6 @@ Part of [Status](../Status.md); what to build next in this area is in
   a fresh arena holds only `AtlasExile5Throne` — Sirus seated, no granted effects of its own — and killing him is what
   forms the walking Sirus and his four storms. Both are Sirus and both fight; the seated one casts without leaving the
   throne. Damage comes from
-  each effect's own stat set at the area's level, pacing from its clip's cast time; a timed hit lands on every player
   each effect's own stat set at the area's level, pacing from its clip: the clip the variety's ACT pool holds for the
   skill's animation key when it has one (`monster_contact_clips` — a skill the client animates itself, the projectile
   cast, plays for its `spellcast2`'s 2.13 s instead of the 1 s its row reports, which stopped the animation a second
@@ -194,7 +193,6 @@ Part of [Status](../Status.md); what to build next in this area is in
 
 - Native ranged actions receive final projectile counts, including `MonsterProjectileSpell` and `rolling_magma`
   server-published projectiles; other than simulated mortars and spell projectiles, flight damage remains incomplete.
-- Normal Sirus: entry, four phases and rewards; AI/drop tuning provisional ([14](../docs/protocol/14-monster-packs.md)).
 - Normal Sirus: entry, the confrontation with Kirac and Zana, the six portals, four phases, the storms and rewards.
   One controller owns the arena, the dedicated encounter (`Sirus.cs`), not the Shaper/Elder framework: the framework
   used to claim every Sirus variety there as well and gave the throne — a seated stage with no granted effects of its
