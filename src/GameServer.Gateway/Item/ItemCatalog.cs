@@ -17,6 +17,15 @@ public sealed class ItemCatalog
     }
 
     private StashRules? _stash;
+
+    /// <summary>Builds, at startup, what every login reads of the items: the stash rules and their tab layouts, the gems,
+    /// the flasks, the weapons' criticals and the attribute requirements. They are built on first use otherwise, which
+    /// was inside the first player's login (2026-11-17: about 0.9 s of it).</summary>
+    public void Warm()
+    {
+        _ = Stash;
+        _ = _gems.Value; _ = _flasks.Value; _ = _tinctures.Value; _ = _weaponCrits.Value; _ = _requirements.Value;
+    }
     private readonly string _folder;
     private readonly Lazy<HashSet<int>> _activeGemEffects;
 
@@ -27,6 +36,8 @@ public sealed class ItemCatalog
         Mods = new ModCatalog(folder, hardMode);
         _rows = new(() => Load(folder, Mods));
         _byHash = new(() => _rows.Value.Rows.GroupBy(t => t.Hash).ToDictionary(g => g.Key, g => g.First()));
+        _byId = new(() => _rows.Value.Rows.GroupBy(t => t.Id, StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(g => g.Key, g => g.FirstOrDefault(t => t.Supported) ?? g.First(), StringComparer.OrdinalIgnoreCase));
         _gems = new(() => LoadGems(folder, hardMode));
         _activeGemEffects = new(() => LoadActiveGemEffects(folder));
         _requirements = new(() => LoadRequirements(folder));
@@ -35,6 +46,7 @@ public sealed class ItemCatalog
         _defences = new(() => LoadDefences(folder));
         _flasks = new(() => LoadFlasks(folder, _rows.Value.Rows, hardMode));
         _utilityFlasks = new(() => UtilityFlasks.Load(folder, _rows.Value.Rows, hardMode));
+        _tinctures = new(() => Tinctures.Load(folder, _rows.Value.Rows));
         _onslaught = new(() => _utilityFlasks.Value.Values.Select(u => u.Extra).FirstOrDefault(x => x is not null));
         _visualsById = new(() => LoadVisualsById(folder));
         _words = new(() => LoadWords(folder));
@@ -141,21 +153,26 @@ public sealed class ItemCatalog
     public BaseType? ByHash(uint hash) => _byHash.Value.GetValueOrDefault(hash);
 
     private readonly Lazy<Dictionary<uint, BaseType>> _byHash;
+    // Find's first match (the exact Id) without a scan: drops name their items by Id on every kill.
+    private readonly Lazy<Dictionary<string, BaseType>> _byId;
 
     public ItemCatalog() : this("data") { }
 
-    readonly Lazy<(Dictionary<int, string> Actions, Dictionary<int, byte> QualityByItem, int QualityRows)> _currencyUses;
+    readonly Lazy<(Dictionary<int, string> Actions, Dictionary<int, byte> QualityByItem, int QualityRows, byte[] CatalystTypes)> _currencyUses;
 
     /// <summary>CurrencyItems.Action for this base, or null when the row is not a currency / has no action. New chisels
     /// and Vaal variants are picked up from the table instead of an Id list.</summary>
     public string? CurrencyAction(BaseType t) =>
         _currencyUses.Value.Actions.TryGetValue(t.Row, out string? action) && action.Length > 0 ? action : null;
 
-    /// <summary>AlternateQualityTypes row whose Item column is this currency (Cartographer / Maven map chisels).</summary>
+    /// <summary>AlternateQualityTypes row whose Item column is this currency (Cartographer / Maven map chisels and jewellery catalysts).</summary>
     public byte? AlternateQualityOf(BaseType currency) =>
         _currencyUses.Value.QualityByItem.TryGetValue(currency.Row, out byte row) ? row : null;
 
-    static (Dictionary<int, string> Actions, Dictionary<int, byte> QualityByItem, int QualityRows) LoadCurrencyUses(string folder)
+    /// <summary>AlternateQualityTypes rows for jewellery catalysts (every row with a ModEffectStat: Turbulent..Unstable, Sinistral, Dextral).</summary>
+    public IReadOnlyList<byte> JewelleryCatalystTypes => _currencyUses.Value.CatalystTypes;
+
+    static (Dictionary<int, string> Actions, Dictionary<int, byte> QualityByItem, int QualityRows, byte[] CatalystTypes) LoadCurrencyUses(string folder)
     {
         var actions = new Dictionary<int, string>();
         if (ClientTables.Has("CurrencyItems"))
@@ -167,6 +184,7 @@ public sealed class ItemCatalog
                     actions.TryAdd(b, action);
         }
         var quality = new Dictionary<int, byte>();
+        var catalysts = new List<byte>();
         int rows = 0;
         if (ClientTables.Has("AlternateQualityTypes"))
         {
@@ -176,17 +194,20 @@ public sealed class ItemCatalog
             {
                 if (r.IntOrNull("Item") is int item)
                     quality.TryAdd(item, row);
+                if (r.IntOrNull("ModEffectStat") is not null)
+                    catalysts.Add(row);
                 row++;
                 rows++;
             }
         }
-        return (actions, quality, rows);
+        return (actions, quality, rows, [.. catalysts]);
     }
 
     public BaseType? Row(int row) => row >= 0 && row < _rows.Value.Rows.Count ? _rows.Value.Rows[row] : null;
 
     /// <summary>A BaseItemTypes row by number, or by Id: exact, then the last path segment, then the display name, then
-    /// any part of the Id. Several matches: the first one the serializer supports.</summary>
+    /// an exact trailing parenthetical display alias, then any part of the Id.
+    /// Several matches: the first one the serializer supports.</summary>
     /// <summary>Every BaseItemTypes row (the launcher's suggestions).</summary>
     public IReadOnlyList<BaseType> All => _rows.Value.Rows;
 
@@ -198,16 +219,20 @@ public sealed class ItemCatalog
     {
         var rows = _rows.Value.Rows;
         if (int.TryParse(query, out int row)) return Row(row) is { } numbered ? EmptyResonatorType(numbered) : null;
+        if (_byId.Value.TryGetValue(query, out var byId)) return EmptyResonatorType(byId);
         foreach (Func<BaseType, bool> match in new Func<BaseType, bool>[]
         {
             t => t.Id.Equals(query, StringComparison.OrdinalIgnoreCase),
             t => t.Id.EndsWith("/" + query, StringComparison.OrdinalIgnoreCase),
             t => t.Name.Equals(query, StringComparison.OrdinalIgnoreCase),
+            t => t.Name.EndsWith("(" + query + ")", StringComparison.OrdinalIgnoreCase),
             t => t.Id.Contains(query, StringComparison.OrdinalIgnoreCase),
         })
         {
             var hits = rows.Where(match).ToList();
-            if (hits.Count > 0) return EmptyResonatorType(hits.FirstOrDefault(t => t.Supported) ?? hits[0]);
+            if (hits.Count > 0) return EmptyResonatorType(
+                hits.FirstOrDefault(t => t.Supported && (t.Class != "Tincture" || _tinctures.Value.NativeRows.Contains(t.Row)))
+                ?? hits.FirstOrDefault(t => t.Supported) ?? hits[0]);
         }
         return null;
     }
@@ -238,8 +263,11 @@ public sealed class ItemCatalog
         /// <summary>SkillGems GemColour: 1 red (strength), 2 green (dexterity), 3 blue (intelligence), 4 white.</summary>
         public int Colour { get; init; }
 
-        /// <summary>A Vaal gem's own row (IsVaalVariant) or an awakened one (RegularVariant set).</summary>
+        /// <summary>A Vaal gem's own row (IsVaalVariant), or an Awakened or exceptional upgrade (RegularVariant set, with
+        /// an experience type other than an ordinary GemProgressionN).</summary>
         public bool IsVaalOrAwakened { get; init; }
+        /// <summary>The base item row SkillGems links to for its Vaal version, if it has one.</summary>
+        public int? VaalBaseRow { get; init; }
 
         /// <summary>An Awakened row (its SkillGems RegularVariant names the ordinary gem it upgrades); its name starts
         /// with "Awakened ". 3.29 keeps the rows but disables the ordinary awakened supports for normal play.</summary>
@@ -319,11 +347,11 @@ public sealed class ItemCatalog
     public GemType? Gem(BaseType t) => _gems.Value.GetValueOrDefault(t.Row);
 
     /// <summary>The GrantedEffects rows a gem item grants as skills: its variant's effect and, for a Vaal gem, the base
-    /// skill. Support gems grant none: they modify the linked active skills (granting one as a skill crashed the client in
-    /// the Actor skill reader, 0x141eee1ba).</summary>
+    /// skill. Only active effects enter the Actor: a support can grant an active companion, but its support effect
+    /// crashes the Actor skill reader at 0x141eee1ba.</summary>
     public IEnumerable<int> GemEffects(Item gem)
     {
-        if (ByHash(gem.TypeHash) is not { } t || Gem(t) is not { IsSupport: false } g || g.Variants.Count == 0) yield break;
+        if (ByHash(gem.TypeHash) is not { } t || Gem(t) is not { } g || g.Variants.Count == 0) yield break;
         var v = g.Variant(gem.GemVariant);
         if (_activeGemEffects.Value.Contains(v.Effect)) yield return v.Effect;
         if (_activeGemEffects.Value.Contains(v.Effect2)) yield return v.Effect2;
@@ -455,6 +483,17 @@ public sealed class ItemCatalog
     /// <summary>A utility flask's use (<see cref="UtilityFlasks"/>), or null for other types.</summary>
     public UtilityFlasks.Utility? UtilityFlaskOf(BaseType t) => _utilityFlasks.Value.GetValueOrDefault(t.Row);
 
+    private readonly Lazy<Tinctures.Catalog> _tinctures;
+
+    /// <summary>A tincture's native timing and buff definition (<see cref="Tinctures"/>), or null for other types.</summary>
+    public Tinctures.Definition? TinctureOf(BaseType t) => _tinctures.Value.ByRow.GetValueOrDefault(t.Row);
+
+    /// <summary>True for the native 3.25+ tincture bases in Tinctures.dat (excluding legacy 3.23 empty-implicit rows).</summary>
+    public bool IsNativeTincture(BaseType t) => _tinctures.Value.NativeRows.Contains(t.Row);
+
+    /// <summary>Shared tincture BuffDefinitions rows (Mana Burn, Weeping Wounds, parent and unique tincture buffs).</summary>
+    public Tinctures.BuffRows TinctureBuffs => _tinctures.Value.Buffs;
+
     private readonly Lazy<UtilityFlasks.ExtraBuff?> _onslaught;
 
     /// <summary>The Onslaught buff with the player's values, as the Silver Flask grants it (the only flask extra buff);
@@ -539,10 +578,14 @@ public sealed class ItemCatalog
         {
             bool vaal = r.Bool("IsVaalVariant");
             int expType = Row(r, "ItemExperienceType");
-            // RegularVariant also links these ordinary upgrades to their lesser support; both were captured for sale.
-            bool ordinaryUpgrade = baseName is "Greater Multiple Projectiles Support" or "Greater Volley Support";
-            bool awakened = !ordinaryUpgrade && Row(r, "RegularVariant") >= 0
-                && (expType < 0 || xt[expType].Text("Id") != "GemProgressionExceptionalPlus");
+            // RegularVariant links an upgrade to the gem it upgrades; its experience type tells which kind it is:
+            // GemProgressionN an ordinary gem, GemProgressionExceptional[Plus] an exceptional support, and
+            // GemProgressionPlusN an ordinary Awakened support, which 3.29 disables for normal play (not created).
+            string expId = expType >= 0 && expType < xt.Count ? xt[expType].Text("Id") ?? "" : "";
+            bool upgrade = Row(r, "RegularVariant") >= 0;
+            bool ordinaryUpgrade = upgrade && expId.Length > "GemProgression".Length
+                && expId.StartsWith("GemProgression", StringComparison.Ordinal) && char.IsAsciiDigit(expId["GemProgression".Length]);
+            bool awakened = upgrade && expId.StartsWith("GemProgressionPlus", StringComparison.Ordinal);
             bool rowCreatable = !baseName.StartsWith('[') && !baseName.StartsWith("WIP") && !awakened;
             bool exceptional = false;
             var variants = new List<GemVariant>();
@@ -559,12 +602,12 @@ public sealed class ItemCatalog
                 exceptional |= hasGemTags && effects[v].Ints("GemTags").Any(exceptionalTags.Contains);
                 variants.Add(new GemVariant(i, name, effect, effect2, creatable));
             }
-            bool exceptionalFallback = expType >= 0 && expType < xt.Count
-                && xt[expType].Text("Id") is "GemProgressionExceptional" or "GemProgressionExceptionalPlus";
+            bool exceptionalFallback = expId is "GemProgressionExceptional" or "GemProgressionExceptionalPlus";
             result.TryAdd(baseRow, new GemType(baseRow, r.Bool("IsSupport"), variants,
                 thresholds.GetValueOrDefault(expType) ?? [])
             {
-                Colour = Row(r, "GemColour"), IsVaalOrAwakened = vaal || (!ordinaryUpgrade && Row(r, "RegularVariant") >= 0),
+                Colour = Row(r, "GemColour"), IsVaalOrAwakened = vaal || (upgrade && !ordinaryUpgrade),
+                VaalBaseRow = r.IntOrNull("VaalVariant_BaseItemTypesKey"),
                 IsAwakened = baseName.StartsWith("Awakened ", StringComparison.Ordinal),
                 IsExceptional = exceptionalTags.Count > 0 ? exceptional : exceptionalFallback,
                 MtxSlotTypes = [.. r.Ints("MtxSlotTypes")],

@@ -8,11 +8,12 @@ using GameServer.Core;
 /// in memory per character name and saved after every change (<see cref="CharacterSaves"/>, data/saves/), so they follow
 /// the player through area changes and Gateway restarts.
 /// </summary>
-public sealed class PlayerInventories
+public sealed partial class PlayerInventories
 {
-    public const byte MainInventory = 0, BodyArmour = 1, Weapon1 = 2, Offhand1 = 3, Helmet = 4, Gloves = 8,
-        Boots = 9, Belt = 10, Flask = 11, MapDevice = 13, Weapon2 = 14, Offhand2 = 15, CraftingBench = 16,
-        PassiveJewels = 23, AtlasUpgrades = 39, HarvestCrafting = 43, ExpandedInventory = 84, Cursor = InstanceInventories.CursorRow;
+    public const byte MainInventory = 0, BodyArmour = 1, Weapon1 = 2, Offhand1 = 3, Helmet = 4, Amulet = 5,
+        Ring1 = 6, Ring2 = 7, Gloves = 8, Boots = 9, Belt = 10, Flask = 11, MapDevice = 13, Weapon2 = 14,
+        Offhand2 = 15, CraftingBench = 16, PassiveJewels = 23, AtlasUpgrades = 39, HarvestCrafting = 43,
+        ExpandedInventory = 84, Ring3 = 102, Cursor = InstanceInventories.CursorRow;
 
     private static readonly ConcurrentDictionary<string, PlayerInventories> ByCharacter = new(StringComparer.OrdinalIgnoreCase);
 
@@ -29,6 +30,7 @@ public sealed class PlayerInventories
     private readonly Dictionary<byte, uint> _revisions = [];
     private uint _nextItemId = 1;
     private readonly Lock _lock = new();
+    private readonly GemSourceLifetimes.SourceStore _gemSourceLifetimes = new();
     private string? _owner;   // the character whose save this is; null while the start kit is being built
     private ModCatalog? _mods;  // to save mods by their Mods.dat Id
     private Item? _startWeapon;
@@ -81,6 +83,7 @@ public sealed class PlayerInventories
             Saves.Db.OnRollback(() =>
             {
                 _stale = true;
+                _gemSourceLifetimes.RetireOwner();
                 ByCharacter.TryRemove(new KeyValuePair<string, PlayerInventories>(owner, this));
             });
             // Copied under the items' lock, inside the transaction: an older copy never lands after a newer one. The rest
@@ -160,6 +163,29 @@ public sealed class PlayerInventories
     // Vendor preflight uses the same placement checks without putting an unpaid item on the cursor.
     public Placement? PreviewPurchase(byte row, int x, int y, Item item, Func<Item, Shape?> shapeOf) =>
         PlaceCore(row, x, y, shapeOf, out _, incoming: new InventoryItem(0, 0, 0, item), preview: true);
+
+    /// <summary>The single item that placing the held item at (<paramref name="x"/>, <paramref name="y"/>) in
+    /// <paramref name="row"/> would swap out onto the cursor, or null when nothing (or more than one item) is in the way,
+    /// or when the move would merge into a stack or split one off.</summary>
+    public InventoryItem? DisplacedByPlace(byte row, int x, int y, Func<Item, Shape?> shapeOf, bool one = false)
+    {
+        lock (_lock)
+        {
+            // PlaceCore's own checks, changing nothing: what it would swap out, before its stack rules.
+            if (PlaceCore(row, x, y, shapeOf, out _, expandedAllowed: true, preview: true) is not { Displaced: { } under, Held: var held }) return null;
+            if (one && held.Item.StackSize > 1) return null;
+            return under.Item.TypeHash == held.Item.TypeHash && shapeOf(held.Item) is { MaxStack: > 1 } shape
+                && under.Item.StackSize < shape.MaxStack ? null : under;
+        }
+    }
+
+    /// <summary>The single item that clicking the held item onto <paramref name="itemId"/> in <paramref name="row"/>
+    /// would swap out onto the cursor, or null when it would not swap a single item.</summary>
+    public InventoryItem? DisplacedByMerge(byte row, uint itemId, Func<Item, Shape?> shapeOf, bool one = false)
+    {
+        lock (_lock)
+            return ItemsIn(row).FirstOrDefault(i => i.Id == itemId) is { } target ? DisplacedByPlace(row, target.X, target.Y, shapeOf, one) : null;
+    }
 
     Placement? PlaceCore(byte row, int x, int y, Func<Item, Shape?> shapeOf, out string why, bool one = false, bool expandedAllowed = false,
         InventoryItem? incoming = null, bool preview = false)
@@ -330,6 +356,7 @@ public sealed class PlayerInventories
             var old = sockets[socket].Gem;
             sockets[socket] = sockets[socket] with { Gem = held.Item };
             items[at] = item with { Item = item.Item with { Sockets = sockets } };
+            _gemSourceLifetimes.RetireSocket(item.Id, socket);
             cursor.RemoveAt(0);
             InventoryItem? now = old is null ? null : new InventoryItem(newId(), 0, 0, old);
             if (now is not null) cursor.Add(now);
@@ -362,6 +389,7 @@ public sealed class PlayerInventories
             var sockets = item.Item.Sockets.ToList();
             sockets[socket] = sockets[socket] with { Gem = null };
             items[at] = item with { Item = item.Item with { Sockets = sockets } };
+            _gemSourceLifetimes.RetireSocket(item.Id, socket);
             var held = new InventoryItem(newId(), 0, 0, gem);
             cursor.Add(held);
             return (items[at], held);
@@ -377,9 +405,20 @@ public sealed class PlayerInventories
     // Immutable item records from ONE inventory read, including attribute gear and all active socket hosts.
     public IReadOnlyList<(byte Row, InventoryItem Item)> EquipmentSnapshot()
     {
+        // Asked for many times in one stat-sources lookup: one array of the right size, no growing list (profiled
+        // 2026-11-17: 12% of a lookup).
         lock (_lock)
-            return [.. ItemModStats.EquipmentRows.SelectMany(row =>
-                (_items.TryGetValue(row, out var items) ? items : []).Select(item => (row, item)))];
+        {
+            int count = 0;
+            foreach (byte row in ItemModStats.EquipmentRows)
+                if (_items.TryGetValue(row, out var items)) count += items.Count;
+            var snapshot = new (byte Row, InventoryItem Item)[count];
+            int at = 0;
+            foreach (byte row in ItemModStats.EquipmentRows)
+                if (_items.TryGetValue(row, out var items))
+                    foreach (var item in items) snapshot[at++] = (row, item);
+            return snapshot;
+        }
     }
 
     public Item? SocketHost(uint id)
@@ -450,7 +489,7 @@ public sealed class PlayerInventories
         9 => itemClass == "Boots",
         10 => itemClass == "Belt",
         MapDevice => global::MapDevice.AcceptsClass(itemClass),
-        Flask => itemClass is "LifeFlask" or "ManaFlask" or "HybridFlask" or "UtilityFlask" or "UtilityFlaskCritical",
+        Flask => itemClass is "LifeFlask" or "ManaFlask" or "HybridFlask" or "UtilityFlask" or "UtilityFlaskCritical" or "Tincture",
         _ => true,
     };
 
@@ -458,7 +497,8 @@ public sealed class PlayerInventories
     /// Why an item of this class can't go into a hand row next to what the other hand of the same weapon set holds, or
     /// null: a bow goes with an empty off hand or a quiver, another two-handed weapon only with an empty off hand; a quiver
     /// goes with an empty main hand or a bow, never with a one-handed weapon; a shield or a one-handed weapon in the off hand
-    /// not with a two-handed weapon (a bow included). Call under the lock.
+    /// not with a two-handed weapon (a bow included); a wand only dual-wields with another wand, not a melee weapon. Call
+    /// under the lock.
     /// </summary>
     string? HandConflict(byte row, string itemClass, Func<Item, Shape?> shapeOf)
     {
@@ -470,10 +510,43 @@ public sealed class PlayerInventories
         {
             if (itemClass == "Bow") return otherClass is null or "Quiver" ? null : "a bow goes only with an empty off hand or a quiver";
             if (TwoHand.Contains(itemClass)) return otherClass is null ? null : "a two-handed weapon needs an empty off hand";
-            return otherClass == "Quiver" ? "a quiver goes only with a bow (or an empty main hand)" : null;
+            if (otherClass == "Quiver") return "a quiver goes only with a bow (or an empty main hand)";
+            if (otherClass is not null && OneHand.Contains(otherClass) && (itemClass == "Wand") != (otherClass == "Wand"))
+                return "a wand cannot be dual-wielded with a melee weapon";
+            return null;
         }
         if (itemClass == "Quiver") return otherClass is null or "Bow" ? null : "a quiver goes only with a bow or an empty main hand";
-        return otherClass is not null && TwoHand.Contains(otherClass) ? $"the main hand holds a two-handed weapon ({otherClass})" : null;
+        if (otherClass is not null && TwoHand.Contains(otherClass)) return $"the main hand holds a two-handed weapon ({otherClass})";
+        if (otherClass is not null && OneHand.Contains(itemClass) && OneHand.Contains(otherClass) && (itemClass == "Wand") != (otherClass == "Wand"))
+            return "a wand cannot be dual-wielded with a melee weapon";
+        return null;
+    }
+
+    /// <summary>
+    /// Finds the first empty compatible slot among <paramref name="candidateRows"/> for an item of <paramref name="shape"/>:
+    /// a single-item row must be empty, accept its class (<see cref="Accepts"/>) and have no <see cref="HandConflict"/>; a
+    /// grid row (such as <see cref="Flask"/>) must accept its class and have a free cell (<see cref="FreeCell"/>). Returns
+    /// null when no candidate row can take it without displacing anything.
+    /// </summary>
+    public (byte Row, (byte X, byte Y) Cell)? FindEmptySlot(IEnumerable<byte> candidateRows, Shape shape, Func<Item, Shape?> shapeOf)
+    {
+        lock (_lock)
+        {
+            foreach (byte row in candidateRows)
+            {
+                if (row == Cursor || row >= InstanceInventories.PlayerDefaults.Length) continue;
+                if (!Accepts(row, shape.Class)) continue;
+                if (InstanceInventories.PlayerDefaults[row].SingleItem)
+                {
+                    if (ItemsIn(row).Count != 0) continue;
+                    if (HandConflict(row, shape.Class, shapeOf) is not null) continue;
+                    return (row, (0, 0));
+                }
+                if (FreeCellCore(row, shape.Width, shape.Height, shapeOf) is { } cell)
+                    return (row, cell);
+            }
+            return null;
+        }
     }
 
     /// <summary>Inventories.dat column 7 by row: the slot the player's model shows an equipped item in (17 = none).</summary>
@@ -493,7 +566,10 @@ public sealed class PlayerInventories
     {
         lock (_lock)
             return [.. VisibleSlots.OrderBy(e => e.Value).Select(e =>
-                _items.TryGetValue(e.Key, out var l) && l.Count > 0 && look(l[0].Item) is { } v ? v with { Slot = e.Value } : VisibleItem.Empty(e.Value))];
+                _items.TryGetValue(e.Key, out var l) && l.Count > 0 && look(l[0].Item) is { } v
+                    ? v with { Slot = e.Value, SkinVisual = l[0].Item.SkinTransferSource is { } source
+                        && look(source) is { } donor ? donor.VisualIdentity : v.SkinVisual }
+                    : VisibleItem.Empty(e.Value))];
     }
 
     /// <summary>Which weapon set is in the hands: 0 the first, 1 the second (the 0x21 / 0xde flag the panel's I / II tab
@@ -676,7 +752,38 @@ public sealed class PlayerInventories
         }
     }
 
-    Stacking StackInto(byte row, List<InventoryItem> items, Item item, Func<Item, Shape?> shapeOf, ref uint nextId)
+    /// <summary>Stacks across the requested grids before using their empty cells. A preview changes nothing.</summary>
+    public IReadOnlyDictionary<byte, Stacking> StackAcross(IReadOnlyList<byte> rows, Item item,
+        Func<Item, Shape?> shapeOf, bool preview = false)
+    {
+        Dictionary<byte, Stacking> result;
+        lock (_lock)
+        {
+            var grids = rows.Distinct().ToDictionary(row => row, row => ItemsIn(row).ToList());
+            var before = grids.ToDictionary(p => p.Key, p => p.Value.ToDictionary(i => i.Id));
+            uint next = _nextItemId;
+            int left = item.StackSize;
+            foreach (bool stacksOnly in new[] { true, false })
+                foreach (var (row, grid) in grids)
+                {
+                    if (left == 0) break;
+                    left = StackInto(row, grid, item with { StackSize = (ushort)left }, shapeOf, ref next, stacksOnly).Left;
+                }
+            result = grids.ToDictionary(p => p.Key, p => new Stacking(
+                p.Value.Where(i => before[p.Key].TryGetValue(i.Id, out var old) && old != i).ToArray(),
+                p.Value.Where(i => !before[p.Key].ContainsKey(i.Id)).ToArray(), left));
+            if (!preview)
+            {
+                foreach (var (row, grid) in grids) _items[row] = grid;
+                _nextItemId = next;
+            }
+        }
+        if (!preview && result.Values.Any(s => s.Any)) Persist();
+        return result;
+    }
+
+    Stacking StackInto(byte row, List<InventoryItem> items, Item item, Func<Item, Shape?> shapeOf, ref uint nextId,
+        bool stacksOnly = false)
     {
         var shape = shapeOf(item) ?? new(1, 1, "");
         int max = Math.Max((int)shape.MaxStack, 1), left = item.StackSize;
@@ -692,7 +799,7 @@ public sealed class PlayerInventories
                 items[items.IndexOf(s)] = grown;
                 changed.Add(grown);
             }
-        while (left > 0 && FreeCellIn(row, items, shape.Width, shape.Height, shapeOf) is { } cell)
+        while (!stacksOnly && left > 0 && FreeCellIn(row, items, shape.Width, shape.Height, shapeOf) is { } cell)
         {
             int take = Math.Min(left, max);
             left -= take;
@@ -839,18 +946,47 @@ public sealed class PlayerInventories
         if (ByCharacter.TryRemove(character, out var gone))
         {
             gone._stale = true;
+            gone._gemSourceLifetimes.RetireOwner();
             Console.WriteLine($"[gateway] {character}: no save any more (deleted?), items start over");
         }
     }
 
     /// <summary>Forgets the character's loaded items: the next use loads them from the database (tests: a restart).</summary>
-    public static void Forget(string character) => ByCharacter.TryRemove(character, out _);
+    public static void Forget(string character)
+    {
+        if (ByCharacter.TryRemove(character, out var old)) old._gemSourceLifetimes.RetireOwner();
+    }
 
     // A confirmed build replacement retires old references, including the periodic unsaved-items writer.
     public static void Invalidate(string character)
     {
-        if (ByCharacter.TryRemove(character, out var old)) old._stale = true;
+        if (ByCharacter.TryRemove(character, out var old))
+        {
+            old._stale = true;
+            old._gemSourceLifetimes.RetireOwner();
+        }
     }
+
+    /// <summary>The physical shared marker for a source in this loaded inventory, or null after this owner was retired.
+    /// Taking the inventory lock makes capture linearizable with the accepted socket writes below.</summary>
+    public GemSourceLifetimes.SourceMarker? CaptureGemSourceLifetime(GemSkillIds.Gem key)
+    {
+        lock (_lock) return _gemSourceLifetimes.Capture(key);
+    }
+
+    /// <summary>The loaded inventory currently registered for a character, without constructing or loading another one.</summary>
+    public static PlayerInventories? Current(string character) =>
+        ByCharacter.TryGetValue(character, out var inventory) ? inventory : null;
+
+    /// <summary>Claims the current saved activation of one source. Takes only the neutral store lock.</summary>
+    public bool ClaimGemActivation(string saveNamespace, ushort skill,
+        GemSourceLifetimes.SourceMarker marker, Guid owner) =>
+        _gemSourceLifetimes.ClaimActivation(saveNamespace, skill, marker, owner);
+
+    /// <summary>Looks up one source's activation writer using only the neutral store lock.</summary>
+    public GemSourceLifetimes.SourceStore.ActivationOwner? GemActivationWriter(
+        string saveNamespace, ushort skill) =>
+        _gemSourceLifetimes.ActivationWriter(saveNamespace, skill);
 
     /// <summary>The character's items: as saved, or the class's start kit (saved at once) when it has no save. A saved item
     /// the game data doesn't know stops the load (<see cref="UnknownSavedItemException"/>) and the save stays as it is.</summary>
@@ -906,7 +1042,7 @@ public sealed class PlayerInventories
         lock (_lock)
         {
             if (_offered.ContainsKey(itemId) || ItemsIn(row).FirstOrDefault(i => i.Id == itemId) is not { } it
-                || it.Item.Sockets.Any(s => s.Gem is not null)) return null;
+                || it.Item.SkinTransferSource is not null || it.Item.Sockets.Any(s => s.Gem is not null)) return null;
             if (row == Cursor)
             {
                 var shape = shapeOf(it.Item) ?? new(1, 1, "");

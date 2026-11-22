@@ -12,23 +12,27 @@ static partial class Game
     internal static Task ScheduleLightningStrike(string remote, NetworkStream stream, ConnectionCiphers ciphers,
         ClientState conn, ushort skillId, (ushort Id, int Effect, string Name, int Level, int Quality, uint Gem) gem,
         (int X, int Y) from, (int X, int Y) aim, uint targetId, int recoveryGeneration,
-        CooldownUseTicket? ticket, SkillCriticalRoll criticalRoll, ushort sequence, double? swingAt)
+        CooldownUseTicket? ticket, SkillCriticalRoll criticalRoll, ushort sequence, double? swingAt, bool cryExerted = false)
     {
         var session = ProjectilesFor(remote, stream, ciphers, conn);
         session.Advance();
         double acceptedAt = swingAt ?? ProjectileWorldTime(conn);
-        double duration = SupportedAttackSeconds(conn, skillId);
+        double duration = SupportedAttackSeconds(conn, skillId, sequence);
         double contact = GemAttackContactDelay(conn, gem.Effect, duration, out _, out _);
         int repeats = MeleeAttackRepeats(conn, skillId);
+        int action = conn.ActionCount;
+        var stats = SupportedSkill(conn, skillId).Stats;
+        double ruthless = RuthlessBlowMore(conn, skillId, name => Stats.Key(name) is uint key ? stats.GetValueOrDefault(key) : 0);
         bool Valid() => session.Active && conn.ActionInterruptionGeneration == recoveryGeneration
             && (ticket?.Current(conn) ?? PlayerStateAllowsAction(conn))
             && GemSkillInstanceDisabled(conn, gem.Effect, skillId) is null;
         for (int repeat = 0; repeat <= repeats; repeat++)
         {
             int index = repeat;
-            session.Schedule(ProjectileRuntime.Time(acceptedAt + contact + repeat * duration / (repeats + 1)), Valid, () =>
+            session.Schedule(ProjectileRuntime.Time(acceptedAt + contact + repeat * duration),
+                () => Valid() && (index == 0 || conn.ActionCount == action), () =>
                 ReleaseLightningStrike(remote, stream, ciphers, conn, session, skillId, gem, from, aim, targetId,
-                    criticalRoll, sequence, index));
+                    criticalRoll, sequence, index, cryExerted, ruthless));
         }
         return Task.CompletedTask;
     }
@@ -36,7 +40,8 @@ static partial class Game
     internal static ProjectileUse ReleaseLightningStrike(string remote, NetworkStream stream, ConnectionCiphers ciphers,
         ClientState conn, ProjectileSession session, ushort skillId,
         (ushort Id, int Effect, string Name, int Level, int Quality, uint Gem) gem,
-        (int X, int Y) from, (int X, int Y) aim, uint targetId, SkillCriticalRoll criticalRoll, ushort sequence, int repeat = 0)
+        (int X, int Y) from, (int X, int Y) aim, uint targetId, SkillCriticalRoll criticalRoll, ushort sequence, int repeat = 0,
+        bool cryExerted = false, double? ruthlessMore = null)
     {
         double now = session.Runtime.Now / (double)ProjectileRuntime.QuantaPerSecond;
         uint primary = LightningStrikeTarget(conn, from, aim, targetId, now);
@@ -49,15 +54,15 @@ static partial class Game
             var at = monster.Walk.Position(now);
             // Immediate means the scheduler already waited for contact. Selection is one strike, not the
             // generic area approximation, and its success is known before presentation can await network IO.
-            var melee = AreaSkillHit(remote, stream, ciphers, conn, skillId, gem, from, at,
+            var melee = AreaSkillHitForUse(ruthlessMore, remote, stream, ciphers, conn, skillId, gem, from, at,
                 immediate: true, sequence: sequence, criticalRoll: criticalRoll, targetId: primary,
                 radiusOverride: WeaponFor(conn).Range + monster.StopRange, damageMore: more,
-                singleStrikeTarget: primary, onHit: _ => hit = true, scheduledSession: session);
+                singleStrikeTarget: primary, onHit: _ => hit = true, scheduledSession: session, cryExerted: cryExerted, repeat: repeat);
             if (!melee.IsCompleted) throw new InvalidOperationException("Scheduled Lightning Strike contact must not yield.");
             melee.GetAwaiter().GetResult();
         }
         var use = ClientDrawnVolley(conn, session, skillId, gem,
-            CaptureGemProjectile(conn, session, skillId, gem, aim, criticalRoll, sequence), sequence, 0);
+            CaptureGemProjectile(conn, session, skillId, gem, aim, criticalRoll, sequence, cryExerted: cryExerted), sequence, 0);
         var shot = (ProjectileOffense)use.Payload!;
         return use with
         {
@@ -67,6 +72,9 @@ static partial class Game
                 // The native skill makes the bolts unavoidable when its melee contact hit.
                 AccuracyProfile = hit && shot.AccuracyProfile is { } accuracy ? accuracy with { CannotBeEvaded = true } : shot.AccuracyProfile,
                 Hit = shot.Hit.Scale(more),
+                Ignite = RepeatAilment(shot.Ignite, more),
+                Bleed = RepeatAilment(shot.Bleed, more),
+                Poison = RepeatAilment(shot.Poison, more),
             }
         };
     }
@@ -85,8 +93,9 @@ static partial class Game
 
     // Scheduled contacts commit rewards and queue charge gains before yielding to the outbox. A held socket must
     // not postpone gameplay, and the ordinary area-hit path must not recursively advance this runtime.
-    static void CommitLightningStrikeMeleeHit(ProjectileSession session, uint id, SpawnedMonster monster,
-        MonsterHit hit, int damage, bool critical, StunHit stun, ushort sequence)
+    public static void CommitScheduledMeleeHit(ProjectileSession session, uint id, SpawnedMonster monster,
+        MonsterHit hit, int damage, bool critical, StunHit stun, ushort sequence, string label, bool settleKill = true,
+        byte hitCode = 0)
     {
         var conn = session.Conn;
         double now = session.Runtime.Now / (double)ProjectileRuntime.QuantaPerSecond;
@@ -98,16 +107,19 @@ static partial class Game
         }
         var player = conn.Walk.Position(now);
         var target = monster.Walk.Position(now);
-        session.Packet(InstanceProtocol.ActionHit(PlayerId, sequence, id, flags: (ushort)(0x4201 | (critical ? 0x20 : 0)),
-            kind: 3, angle: HitAngle(target.X - player.X, target.Y - player.Y)));
-        session.Packet(InstanceProtocol.LifeUpdate(id, hit.Life),
-            $"Lightning Strike melee t={now:0.000000} target=0x{id:x} damage={damage} life={hit.Life}/{monster.MaxLife}");
+        var order = HitOrder(conn, PlayerId);
+        // World records, as a projectile's hit: the copy for a party member gets its key renamed only on a declared record.
+        session.World(PlayerId, InstanceProtocol.ActionHit(PlayerId, sequence, id, flags: (ushort)(0x4201 | (critical ? 0x20 : 0)),
+            kind: 3, code: hitCode, angle: HitAngle(target.X - player.X, target.Y - player.Y),
+            orderKey: order.Key, checkpoint: order.Hit));
+        session.World(id, InstanceProtocol.LifeUpdate(id, hit.Life, orderKey: order.Key, checkpoint: order.Life),
+            $"{label} melee t={now:0.000000} target=0x{id:x} damage={damage} life={hit.Life}/{monster.MaxLife}");
         if (critical)
         {
             CommitProjectileCritFlasks(session, now, Random.Shared);
             session.Enqueue(() => MaybeCreateProfaneGround(session.remote, session.stream, session.ciphers, conn, target));
         }
-        if (hit.Life == 0) CommitProjectileKill(session, id, monster, session.Runtime.Now, Random.Shared);
+        if (settleKill && hit.Life == 0) CommitProjectileKill(session, id, monster, session.Runtime.Now, Random.Shared);
         if (monster.ThresholdReached) session.Enqueue(() => QuestThreshold(session.remote, session.stream, session.ciphers, conn, id, monster));
     }
 }

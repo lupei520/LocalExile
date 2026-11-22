@@ -110,7 +110,8 @@ public static partial class Game
     static readonly System.Collections.Concurrent.ConcurrentDictionary<int, ProjectileSkillDefinition?> ProjectileRecipes = new();
     public static ProjectileSkillDefinition? ResolveProjectileDefinition(int effect) =>
         ProjectileRecipes.GetOrAdd(effect, static row => ProjectileDefinition(Skills.EffectId(row) ?? "")
-            ?? (ProjectileDefinitions.RequireExplicitProfiles ? null : CatalogProjectileDefinition(row)));
+            ?? (ProjectileDefinitions.RequireExplicitProfiles ? null
+                : CatalogProjectileDefinition(row) ?? WeaponProjectileDefinition(row)));
 
     static ProjectileSkillParameters CatalogProjectileParameters(int effect, string profileId)
     {
@@ -129,6 +130,7 @@ public static partial class Game
     static ProjectilePresentation PresentationFor(ProjectileEntity p) =>
         (p.Use.Payload as ProjectileOffense)?.Presentation
         ?? (p.Use.Payload as HostileProjectileOffense)?.Presentation
+        ?? (p.Use.Payload as MinionProjectileOffense)?.Presentation
         ?? (p.Use.Payload as ObjectProjectileOffense)?.Presentation
         ?? (p.Use.Payload is ProjectileOffense shot && Skills.EffectId(shot.Effect) is { } effect
             ? ProjectileDefinition(effect)?.Presentation?.Invoke(p) : null)

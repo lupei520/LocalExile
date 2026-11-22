@@ -31,13 +31,30 @@ public static partial class Game
         return taunted;
     }
 
+    /// <summary>This player's Yoke of Suffering value on a monster, as their enemy-debuff step sets it (0 while they do
+    /// not wear it, are dead or the monster is not a living enemy): only their own entry changes. Under the Monsters lock.</summary>
+    public static void KeepPerAilmentTypeTakenLocked(ClientState conn, SpawnedMonster m, int value) =>
+        m.SetSourceValue(conn.PeerId, PerAilmentTypeTaken, value);
+
+    /// <summary>A leaving player's per-source values come off the instance's monsters (SpawnedMonster.ForgetSource);
+    /// the other participants' stay.</summary>
+    public static void ForgetSourceValues(ClientState conn)
+    {
+        lock (conn.Monsters)
+        {
+            foreach (var m in conn.Monsters.Values) m.ForgetSource(conn.PeerId);
+            foreach (var m in conn.DormantMonsters.Values) m.ForgetSource(conn.PeerId);
+        }
+    }
+
     // The player tick (RunPlayerTick, 250 ms, not while paused) steps the player's debuffs on monsters.
     public static Task TickPassiveAuras(string remote, NetworkStream stream, ConnectionCiphers ciphers, ClientState conn) =>
         EnemyDebuffsTick(remote, stream, ciphers, conn, AreaTime(conn));
 
     // One step of the player's debuffs on monsters, worked out at the send gate so a removed monster gets none: a taunt
     // shows the taunted buff (408) for its time left and goes when it ends, the monster dies or the player dies (wiki: a
-    // taunt ends when its source dies), and his hits' Intimidate, Unnerve and Blind (HitDebuffs) the same way; each enemy aura of his passives (Light of Divinity's Augury of Penitence, 2551)
+    // taunt ends when its source dies), and his hits' Intimidate and Unnerve (HitDebuffs) the same way; each enemy aura
+    // of his passives (Light of Divinity's Augury of Penitence, 2551)
     // and Born under Fire's) is on every hostile living monster within its radius of the player while he lives, and the
     // blind aura (SaboteurBlind) blinds them, shown with the blinded buff (PassiveBuffAuras.BlindState, Game.Blinded).
     // Pride adds its own enemy aura (BuffDefinitions 1331) with the ramp each monster keeps while it stays inside.
@@ -73,6 +90,8 @@ public static partial class Game
                     auras.Add(new(0, "NearbyEnemiesAreIntimidatedUnique__1", IntimidatedBuffRow, 25, [3], []));
                 var config = conn.EnemyDebuffs;
                 bool alive = conn.PlayerLife > 0;
+                // Yoke of Suffering: each wearer keeps their own value on a shared monster (PerAilmentTypeTaken).
+                int perAilmentType = StatOf(player, PerAilmentTypeTaken);
                 var here = conn.Walk.Position(now);
                 uint? elementalKey = Stats.Key("elemental_damage_taken_+%");
                 // Pride is a skill aura whose effect is on enemies: a synthetic enemy aura carries its buff, and its ramp
@@ -153,6 +172,10 @@ public static partial class Game
                 }
                 foreach (var (id, m) in conn.Monsters)
                 {
+                    // Rupture outlives short bleeds and the attacker; only its own timers or the target's death end it.
+                    SettleBleeding(m, now);
+                    if (conn.MonsterViews.ContainsKey(id))
+                        foreach (var packet in PresentRupturesLocked(conn, id, m, now)) bytes.AddRange(packet);
                     bool living = alive && !m.Dead && m.Life > 0 && m.Hostile;
                     bool taunted = Timed(id, living, ref m.TauntedUntil, ref m.TauntShownUntil, ref m.TauntBuff,
                         FlaskGrounds.TauntedBuffRow, TauntedBuffValues, m.RecipientDebuffRate);
@@ -161,7 +184,7 @@ public static partial class Game
                     Timed(id, living, ref m.CrushedUntil, ref m.CrushShownUntil, ref m.CrushBuff, CrushedBuffRow, null);
                     Timed(id, living, ref m.MaimedUntil, ref m.MaimShownUntil, ref m.MaimBuff, MaimedBuffRow, null);
                     Timed(id, living, ref m.HinderedUntil, ref m.HinderShownUntil, ref m.HinderBuff, HinderedBuffRow, null);
-                    Timed(id, living, ref m.BlindedUntil, ref m.BlindShownUntil, ref m.BlindBuff, FlaskGrounds.BlindedBuffRow, null);
+                    Timed(id, living, ref m.CoveredInAshUntil, ref m.CoveredInAshShownUntil, ref m.CoveredInAshBuff, CoveredInAshBuffRow, null);
                     for (int i = 0; i < ExposureTypes.Length; i++)
                         if (!Timed(id, living, ref m.ExposureUntil[i], ref m.ExposureShownUntil[i], ref m.ExposureBuff[i],
                                 ExposureBuffRows[i], null))
@@ -204,17 +227,39 @@ public static partial class Game
                     int physical = fleshBlood && living && fleshPhysical > 0 && distance <= fleshRadius
                         ? (int)Math.Round(fleshPhysical * AuraCatalog.DistanceEffect(distance, fleshRadius), MidpointRounding.AwayFromZero)
                         : 0;
-                    m.TakenFromPlayer = (taunted ? config.TauntedDamageTakenPct : 0, elemental, physical);
+                    // Bottled Faith: consecrated ground created during its effect makes the enemies on it take more damage.
+                    int consecrated = living ? conn.FlaskGrounds.ConsecratedEnemyDamageTaken(m.Walk.Position(now)) : 0;
+                    m.TakenFromPlayer = ((taunted ? config.TauntedDamageTakenPct : 0) + consecrated, elemental, physical);
+                    KeepPerAilmentTypeTakenLocked(conn, m, living ? perAilmentType : 0);
                 }
                 int blindReach = blindRadius ?? 0;
                 int? radius = conn.PlayerLife > 0 && blindReach > 0 ? blindReach : null;
                 HashSet<uint> inside = radius is int r
-                    ? conn.Monsters.Where(kv => kv.Value is { Hostile: true, Dead: false, Life: > 0 } && kv.Value.Mods.Effects["cannot_be_blinded"] == 0 && Dist(kv.Value.Walk.Position(now), here) <= r)
+                    ? conn.Monsters.Where(kv => kv.Value is { Hostile: true, Dead: false, Life: > 0 } && kv.Value.Effects["cannot_be_blinded"] == 0 && Dist(kv.Value.Walk.Position(now), here) <= r)
                         .Select(kv => kv.Key).ToHashSet()
                     : [];
                 foreach (var (id, buff, blinded) in conn.BlindAura.Reconcile(inside, conn.Monsters.ContainsKey, () => conn.NextBuff++))
                 {
                     bytes.AddRange(blinded ? InstanceEntities.AddBuff(id, buff, FlaskGrounds.BlindedBuffRow, PlayerId) : InstanceEntities.RemoveBuff(id, buff));
+                    if (blinded) added++; else removed++;
+                }
+                // Physical Aegis blinds nearby enemies only while any capacity remains. It has its own instances, so
+                // depleting the Aegis removes only this source and leaves a timed hit Blind untouched.
+                var aegis = PhysicalAegisStatus(conn, now);
+                int aegisRadius = alive && aegis.Active && PhysicalAegisHasBlind(conn, aegis)
+                    ? PhysicalAegisRadius(conn, aegis) : 0;
+                HashSet<uint> aegisInside = aegisRadius > 0
+                    ? conn.Monsters.Where(kv => kv.Value is { Hostile: true, Dead: false, Life: > 0 }
+                            && kv.Value.Effects["cannot_be_blinded"] == 0
+                            && Dist(kv.Value.Walk.Position(now), here) <= aegisRadius)
+                        .Select(kv => kv.Key).ToHashSet()
+                    : [];
+                foreach (var (id, buff, blinded) in aegis.Blind.Reconcile(
+                    aegisInside, conn.Monsters.ContainsKey, () => conn.NextBuff++))
+                {
+                    bytes.AddRange(blinded
+                        ? InstanceEntities.AddBuff(id, buff, FlaskGrounds.BlindedBuffRow, PlayerId)
+                        : InstanceEntities.RemoveBuff(id, buff));
                     if (blinded) added++; else removed++;
                 }
                 if (bytes.Count == 0) return null;

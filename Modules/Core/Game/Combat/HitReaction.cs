@@ -3,10 +3,12 @@ using GameServer.Core.World;
 
 /// <summary>A hit's stun inputs: its stunning damage (<see cref="HitReaction.StunningDamage"/>), the attacker's stun
 /// threshold reduction and stun duration increases, whether it is melee (the duration), the player whose "when you
-/// stun" gains it feeds, and the melee hit's raw fortification damage plus whether that same hit already fortified.
+/// stun" gains it feeds, the melee hit's raw fortification damage plus whether that same hit already fortified, and
+/// whether a qualifying hit guarantees a stun, and the stunning skill's own stats (its "on stun" charge gains).
 /// Minions, explosions and /kill pass their plain damage and no owner.</summary>
 public readonly record struct StunHit(double Damage, int ThresholdReductionPct = 0, int DurationPct = 0, bool Melee = false,
-    ClientState? Owner = null, decimal FortificationDamage = 0m, bool Fortified = false);
+    ClientState? Owner = null, decimal FortificationDamage = 0m, bool Fortified = false, bool Guaranteed = false,
+    double BaseSeconds = 0, IReadOnlyDictionary<uint, int>? Skill = null);
 
 /// <summary>
 /// A monster's stun, presented as its hit reaction (native Actor TakeHit recovery, sent by <c>SendMonsterFlinch</c>).
@@ -32,6 +34,7 @@ public static class HitReaction
     public static double Chance(StunHit hit, double maxLife)
     {
         if (hit.Damage <= 0) return 0;
+        if (hit.Guaranteed) return 100;
         double reduction = hit.ThresholdReductionPct;
         if (reduction > 75) reduction = 75 + 25 * (reduction - 75) / (reduction - 50);
         double chance = 200 * hit.Damage / (maxLife * (1 - reduction / 100));
@@ -39,7 +42,7 @@ public static class HitReaction
     }
 
     // Character.ot's object_inherent_melee_hit_stun_duration_+%_final is 50.
-    static double Seconds(StunHit hit, SpawnedMonster m) => BaseSeconds * Math.Max(0, 1 + hit.DurationPct / 100.0)
+    static double Seconds(StunHit hit, SpawnedMonster m) => (hit.BaseSeconds > 0 ? hit.BaseSeconds : BaseSeconds) * Math.Max(0, 1 + hit.DurationPct / 100.0)
         * (hit.Melee ? 1.5 : 1) / Math.Max(.01, 1 + m.Mods.Effects["base_stun_recovery_+%"] / 100.0);
 
     /// <summary>Rolls the stun; true when a new recovery started (<c>FlinchUntil</c>), to present. Call under the Monsters lock.</summary>
@@ -48,7 +51,11 @@ public static class HitReaction
         if (m.Life == 0 || m.Dead || m.Invulnerable || m.HitAnimations is not { Count: > 0 }) return false;
         if (m.CannotBeStunned || m.Mods.Effects.CannotBeStunned || now < m.StunImmuneUntil) return false;   // Unwavering
         if (random.NextDouble() * 100 >= Chance(hit, m.MaxLife)) return false;
-        if (hit.Owner is { } owner) Game.ChargesOf(owner).Enqueue(new ChargeEvent.Stun());
+        if (hit.Owner is { } owner)
+        {
+            Func<string, int>? own = hit.Skill is { } skill ? name => Stats.Key(name) is uint key ? skill.GetValueOrDefault(key) : 0 : null;
+            Game.ChargesOf(owner).Enqueue(new ChargeEvent.Stun(hit.Melee, own));
+        }
         // "Melee Hits which Stun have X% chance to Fortify" (wiki Fortification): a stun from a melee hit that did not
         // already Fortify it rolls the chance once and grants the hit's damage-based stacks. A stun during a running
         // recovery counts too, before the recovery shortcut below.
@@ -85,9 +92,20 @@ public static partial class Game
         int Get(string name) => Stats.Key(name) is uint key ? player.GetValueOrDefault(key) + (own?.GetValueOrDefault(key) ?? 0) : 0;
         var taken = MonsterTakenComponents(m, mitigated, spell);
         double total = taken.MaxTotal;
-        double stunning = total <= 0 || (critical && taken[DamageType.Cold].Max > 0) ? 0
+        double stunning = total <= 0 || (critical && taken[DamageType.Cold].Max > 0) || Get("cannot_stun") > 0 ? 0
             : HitReaction.StunningDamage(damage, taken[DamageType.Physical].Max / total, melee);
         int local = spell ? 0 : MainHandLocalSources(conn)?.GetValueOrDefault("local_stun_threshold_reduction_+%") ?? 0;
-        return new(stunning, Get("base_stun_threshold_reduction_+%") + local, Get("base_stun_duration_+%"), melee, conn);
+        // Sample before the caller applies this hit: a damaging hit can leave its previously full-life target injured.
+        bool fullLife = m.Life > 0 && m.Life == m.MaxLife;
+        bool tinctureWeapon = !spell && Get("tincture_applied") != 0;
+        int duration = Get("base_stun_duration_+%")
+            + (tinctureWeapon ? Get("stun_duration_+%_with_tinctured_weapons") : 0)
+            + (fullLife ? Get("stun_duration_+%_vs_enemies_that_are_on_full_life") : 0);
+        int thresholdReduction = Get("base_stun_threshold_reduction_+%") + local
+            + (tinctureWeapon ? Get("stun_threshold_reduction_+%_with_tinctured_weapons") : 0);
+        bool guaranteed = stunning > 0 && fullLife && (Get("always_stun_enemies_that_are_on_full_life") > 0
+            || tinctureWeapon && Get("always_stun_enemies_that_are_on_full_life_with_tinctured_weapons") > 0);
+        return new(stunning, thresholdReduction, duration, melee, conn, Guaranteed: guaranteed,
+            Skill: own);
     }
 }

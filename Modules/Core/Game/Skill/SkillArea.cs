@@ -6,8 +6,8 @@
 /// modifier, as Path of Building's calcRadius does: floor(base × floor(100 × √(increased × more)) / 100). Increased:
 /// base_skill_area_of_effect_+% (passives, gem quality), skill_area_of_effect_+% and, for spells, spell_area_of_effect_+%.
 /// More: each of the "_final" area stats; active_skill_area_of_effect_radius_+%_final scales the radius itself. The
-/// skill's stats include the player's. Discharge's more area per removable charge counts; other conditional area stats (per
-/// attribute, "recently") are not modelled.
+/// skill's stats include the player's. Discharge's more area per removable charge counts; qualified item attribute
+/// coefficients and supported conditional increases are resolved before this view is built.
 /// </summary>
 public static class SkillArea
 {
@@ -21,12 +21,17 @@ public static class SkillArea
             : effect == "LightningWarp" ? 16 : effect == "VaalGroundSlam" ? 40 : IsCyclone(effect) ? 16 : effect == "RollingMagma" ? 14
             : effect == "FireTrap" ? 15 : effect == "StormblastMine" ? 20 : effect is "DarkPact" or "DarkPactRoyale" ? 26
             : effect is "StormCall" or "Frostblink" or "FrostblinkHardMode" ? 20
+            : effect is "StormBrand" or "StormBrandAltX" or "StormBrandAltY"
+                or "PenanceBrand" or "PenanceBrandAltX" or "PenanceBrandAltY"
+                or "WintertideBrand" or "WintertideBrandAltX" or "WintertideBrandAltY" ? 22
+            : effect == "Brandsurge" ? 26
             : GatewayProjectileSkillProfiles.IsMoltenStrike(effect) ? 9 : 12;
 
     static readonly string[] MoreArea =
     [
         "active_skill_area_of_effect_+%_final", "skill_area_of_effect_+%_final",
         "support_concentrated_effect_skill_area_of_effect_+%_final", "skill_area_of_effect_+%_final_from_skill_specific_stat",
+        "blood_sand_stance_melee_skills_area_of_effect_+%_final",
     ];
 
     const string MorePerRemovableCharge = "area_of_effect_+%_final_per_removable_power_frenzy_or_endurance_charge";
@@ -51,8 +56,23 @@ public static class SkillArea
 
     /// <summary>The client's precomputed radius percentage (0x1591), not the increased area percentage.</summary>
     public static int RadiusPercent(Func<string, int> get, bool spell) =>
-        (int)Math.Floor(Math.Floor(100 * Math.Sqrt(Modifier(get, spell)))
-            * Math.Max(0, 1 + get("active_skill_area_of_effect_radius_+%_final") / 100.0)) - 100;
+        (int)Math.Clamp((long)Math.Floor(100 * Math.Sqrt(Modifier(get, spell)))
+            * Math.Max(0L, 100L + get("active_skill_area_of_effect_radius_+%_final")) / 100 - 100, -100, int.MaxValue);
+
+    /// <summary>Supports' more or less area, each a "_final" multiplier on the supported skill: Spell Cascade, Arcanist
+    /// Brand, Corrupting Cry and Blessed Call (only a warcry carries the last two).</summary>
+    static readonly string[] SupportMoreArea =
+    [
+        "support_spell_cascade_area_of_effect_+%_final", "support_brand_area_of_effect_+%_final",
+        "support_corrupting_cry_area_of_effect_+%_final", "consecrated_cry_warcry_area_of_effect_+%_final",
+    ];
+
+    /// <summary>Greater Spell Echo: increased area for each repeat of the spell (the first cast is repeat 0).</summary>
+    public const string IncreasedPerRepeat = "support_greater_spell_echo_area_of_effect_+%_per_repeat";
+
+    /// <summary>A "more area" percentage as the radius multiplier it gives: the square root of (1 + more), as the area
+    /// modifier is (Fist of War's 59% more area is ×1.26 radius, not ×1.59).</summary>
+    public static double RadiusMultiplier(int moreAreaPercent) => Math.Sqrt(Math.Max(0, 1 + moreAreaPercent / 100.0));
 
     /// <summary>The area modifier: (1 + increased) × each more multiplier, at least 0.</summary>
     public static double Modifier(Func<string, int> get, bool spell)
@@ -60,11 +80,27 @@ public static class SkillArea
         int increased = Increased(get, spell);
         double mod = Math.Max(0, 1 + increased / 100.0);
         foreach (string more in MoreArea) mod *= Math.Max(0, 1 + get(more) / 100.0);
+        foreach (string more in SupportMoreArea) mod *= Math.Max(0, 1 + get(more) / 100.0);
         // Discharge: more area per removable charge it will spend (the charges above the minimum).
         if (get(MorePerRemovableCharge) is int perCharge and not 0)
             mod *= Math.Max(0, 1 + perCharge * Charges.Types.Sum(t => Math.Max(0, get($"current_removable_{Charges.Name(t)}_charges"))) / 100.0);
         return mod;
     }
+
+    /// <summary>The ActiveSkillTypes a skill's type-scoped increased area follows (<see cref="TypedIncrease"/>).</summary>
+    public readonly record struct Types(bool Melee, bool Attack, bool Warcry, bool Vaal, bool Totem, bool Trap, bool Mine);
+
+    /// <summary>The increased area scoped to a skill's types (passives and items: "increased Area of Effect for Melee
+    /// Skills", "... for Attacks" and so on), which the panel total skill_area_of_effect_+% does not hold. A Herald has
+    /// no such stat in this build.</summary>
+    public static int TypedIncrease(Func<string, int> get, Types types) =>
+        (types.Melee ? get("melee_skills_area_of_effect_+%") : 0) + (types.Attack ? get("attack_area_of_effect_+%") : 0)
+        + (types.Warcry ? get("warcry_skill_area_of_effect_+%") : 0) + (types.Vaal ? get("vaal_skills_area_of_effect_+%") : 0)
+        + (types.Totem ? get("totem_skill_area_of_effect_+%") : 0) + (types.Trap ? get("trap_skill_area_of_effect_+%") : 0)
+        + (types.Mine ? get("mine_area_of_effect_+%") : 0) + (types.Trap || types.Mine ? get("trap_and_mine_area_of_effect_+%") : 0);
+
+    /// <summary>The panel total of increased area, where <see cref="TypedIncrease"/> is added for a skill.</summary>
+    public const string Increase = "skill_area_of_effect_+%";
 
     /// <summary>The radius in cells for <paramref name="baseRadius"/> (the skill's base when it has none of its own).</summary>
     public static int Radius(int baseRadius, Func<string, int> get, bool spell)
@@ -134,6 +170,11 @@ public static class GroundSlamWave
 
     /// <summary>Seconds after the slam's contact the front reaches a monster <paramref name="distance"/> cells away.</summary>
     public static double AdvanceSeconds(double distance) => Math.Max(0, distance) / CellsPerSecond;
+
+    /// <summary>Scale the gem's close-target hit bonus over the wave's reach, using the same falloff as Vaal Ground Slam.
+    /// The distance is the contact's distance from the original slam, so moving after release does not change it.</summary>
+    public static double CloseHitMultiplier(double distance, double length, int maximumPercent) =>
+        1 + maximumPercent / 100.0 * Math.Clamp(1 - distance / Math.Max(1, length), 0, 1);
 
     /// <summary>The wave's unit direction: from where the player stands toward what it aimed at, or (0, 0) when the two
     /// are the same cell, which is the one case a wave has no direction of its own.</summary>

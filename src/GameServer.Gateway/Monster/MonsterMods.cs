@@ -72,33 +72,107 @@ public sealed class MonsterModEffects(IReadOnlyDictionary<string, int> stats)
     }
 
     /// <summary>Maximum life: the base for the level and variety × (1 + maximum_life_+%) × (1 +
-    /// monster_life_+%_final_from_rarity) × (1 + monster_life_+%_final_from_rarity_table).</summary>
+    /// monster_life_+%_final_from_rarity) × (1 + monster_life_+%_final_from_rarity_table) × (1 +
+    /// map_hidden_monster_life_+%_final, a map tier's) × the handed-over more life stats (<see cref="HandOverMore"/>).</summary>
     public int MaxLife(int baseLife) => Math.Max(1, (int)Math.Floor(baseLife * (1 + this["maximum_life_+%"] / 100.0)
-        * (1 + this["monster_life_+%_final_from_rarity"] / 100.0) * (1 + this[MonsterModCatalog.RarityTableLifeStat] / 100.0)));
+        * (1 + this["monster_life_+%_final_from_rarity"] / 100.0) * (1 + this[MonsterModCatalog.RarityTableLifeStat] / 100.0)
+        * (1 + this[MonsterModCatalog.MapHiddenLifeStat] / 100.0) * More(_moreLife)));
 
-    /// <summary>The monster's hit before the player's defences: the base physical damage raised by damage_+% and
-    /// physical_damage_+% (increased, the gains inherit them), by the rarity's monster_rarity_damage_+%_final (more)
-    /// and lowered by monster_rarity_attack_cast_speed_+%_and_damage_-%_final (less), rounded and at least 1 as the
-    /// rarity's hit always was (Hillock at level 1: 6.6–12.3 → 7–12); then the "gain as extra" stats add their types
-    /// (fire, cold or lightning from physical, chaos from the non-chaos part), rounded.</summary>
-    public DamagePacket Hit(DamagePacket physical)
+    // The more life and more damage stats modules handed over, in the order they were handed over.
+    static volatile string[] _moreLife = [], _moreDamage = [], _moreTaken = [];
+    static readonly object MoreLock = new();
+
+    /// <summary>A hand-over for modules: each stat in <paramref name="life"/> (<paramref name="damage"/>) that a monster
+    /// has multiplies its <see cref="MaxLife"/> (<see cref="Hit"/>) by max(0, 1 + value / 100), a "more" modifier. The
+    /// framework names none; with none handed over, or none on the monster, the factor is exactly 1. Disposing the result
+    /// (the module's lifetime) takes back the stats it added.</summary>
+    public static IDisposable HandOverMore(IReadOnlyCollection<string> life, IReadOnlyCollection<string> damage) =>
+        HandOverMore(life, damage, []);
+
+    /// <summary><see cref="HandOverMore(IReadOnlyCollection{string}, IReadOnlyCollection{string})"/> with the stats in
+    /// <paramref name="taken"/> as a more or less factor on the damage the monster takes (<see cref="DamageTaken"/>).</summary>
+    public static IDisposable HandOverMore(IReadOnlyCollection<string> life, IReadOnlyCollection<string> damage, IReadOnlyCollection<string> taken)
     {
-        double factor = (1 + (this["damage_+%"] + this["physical_damage_+%"]) / 100.0)
-            * (1 + this["monster_rarity_damage_+%_final"] / 100.0)
+        string[] addedLife, addedDamage, addedTaken;
+        lock (MoreLock)
+        {
+            addedLife = [.. life.Distinct().Except(_moreLife)];
+            addedDamage = [.. damage.Distinct().Except(_moreDamage)];
+            addedTaken = [.. taken.Distinct().Except(_moreTaken)];
+            _moreLife = [.. _moreLife, .. addedLife];
+            _moreDamage = [.. _moreDamage, .. addedDamage];
+            _moreTaken = [.. _moreTaken, .. addedTaken];
+        }
+        return new MoreHandOver(addedLife, addedDamage, addedTaken);
+    }
+
+    sealed class MoreHandOver(string[] life, string[] damage, string[] taken) : IDisposable
+    {
+        int _disposed;
+
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+            lock (MoreLock)
+            {
+                _moreLife = [.. _moreLife.Except(life)];
+                _moreDamage = [.. _moreDamage.Except(damage)];
+                _moreTaken = [.. _moreTaken.Except(taken)];
+            }
+        }
+    }
+
+    double More(string[] stats)
+    {
+        double factor = 1.0;
+        foreach (string id in stats) factor *= Math.Max(0, 1 + this[id] / 100.0);
+        return factor;
+    }
+
+    /// <summary>The monster's hit before the player's defences: each base damage component raised by damage_+% (and
+    /// physical_damage_+% on physical), by the rarity's monster_rarity_damage_+%_final (more) and lowered by
+    /// monster_rarity_attack_cast_speed_+%_and_damage_-%_final (less), rounded and at least 1 as the rarity's hit always
+    /// was (Hillock at level 1: 6.6–12.3 → 7–12); then physical conversion / "gain as extra" stats add their types (fire,
+    /// cold or lightning from physical, chaos from the non-chaos part), rounded.</summary>
+    public DamagePacket Hit(DamagePacket baseHit)
+    {
+        double more = (1 + this["monster_rarity_damage_+%_final"] / 100.0)
+            * (1 + this[MonsterModCatalog.MapHiddenDamageStat] / 100.0) * More(_moreDamage)
             * (1 - this["monster_rarity_attack_cast_speed_+%_and_damage_-%_final"] / 100.0);
-        var gains = new DamageConversion()
+        var conversion = new DamageConversion()
+            .Add(DamageType.Physical, DamageType.Fire, this["base_physical_damage_%_to_convert_to_fire"])
+            .Add(DamageType.Physical, DamageType.Cold, this["base_physical_damage_%_to_convert_to_cold"])
+            .Add(DamageType.Physical, DamageType.Lightning, this["base_physical_damage_%_to_convert_to_lightning"])
+            .Add(DamageType.Physical, DamageType.Chaos, this["base_physical_damage_%_to_convert_to_chaos"])
             .AddGain(DamageType.Physical, DamageType.Fire, this["physical_damage_%_to_add_as_fire"])
             .AddGain(DamageType.Physical, DamageType.Cold, this["physical_damage_%_to_add_as_cold"])
             .AddGain(DamageType.Physical, DamageType.Lightning, this["physical_damage_%_to_add_as_lightning"]);
-        var physicalRange = physical[DamageType.Physical];
-        var hit = DamagePacket.Of(DamageType.Physical, Math.Max(1, Math.Round(physicalRange.Min * factor)),
-            Math.Max(1, Math.Round(physicalRange.Max * factor))).Convert(gains).Round();
+        var scaled = DamagePacket.Empty;
+        foreach (var (type, range) in baseHit.Components)
+        {
+            if (range.Max <= 0) continue;
+            double factor = (1 + (this["damage_+%"] + (type == DamageType.Physical ? this["physical_damage_+%"] : 0)) / 100.0) * more;
+            scaled = scaled.Add(type, new(Math.Max(1, Math.Round(range.Min * factor)), Math.Max(1, Math.Round(range.Max * factor))));
+        }
+        var hit = scaled.Convert(conversion).Round();
         int chaos = this["non_chaos_damage_to_add_as_chaos_damage_%"];
         if (chaos <= 0) return hit;
         double minChaos = 0, maxChaos = 0;
         foreach (var (type, range) in hit.Components)
             if (type != DamageType.Chaos) { minChaos += range.Min * chaos / 100.0; maxChaos += range.Max * chaos / 100.0; }
         return hit.Add(DamageType.Chaos, new GameServer.Core.World.DamageRange(minChaos, maxChaos).Round());
+    }
+
+    /// <summary>Typed damage over time uses global damage modifiers; hit conversion and gain-as-extra do not apply.</summary>
+    public double OverTime(double perSecond, DamageType type, int extraIncreased = 0)
+    {
+        string name = type.ToString().ToLowerInvariant();
+        return Math.Max(0, perSecond) * Math.Max(0, 1 + ((double)this["damage_+%"] + this[name + "_damage_+%"]
+            + this["damage_over_time_+%"] + extraIncreased) / 100d)
+            * Math.Max(0, 1 + ((double)this["damage_over_time_multiplier"] + this["non_ailment_" + name + "_damage_over_time_multiplier"]) / 100d)
+            * Math.Max(0, 1 + this["monster_rarity_damage_+%_final"] / 100d)
+            * Math.Max(0, 1 + this[MonsterModCatalog.MapHiddenDamageStat] / 100d) * More(_moreDamage)
+            * Math.Max(0, 1 - this["monster_rarity_attack_cast_speed_+%_and_damage_-%_final"] / 100d);
     }
 
     /// <summary>A hit with the "gain as extra" stats of <paramref name="extra"/> added and its damage_+% (an encounter's
@@ -118,8 +192,21 @@ public sealed class MonsterModEffects(IReadOnlyDictionary<string, int> stats)
     /// <summary>The attack time: the base over (1 + attack_speed_+%) and the rarity's more speed
     /// (monster_rarity_attack_cast_speed_+%_and_damage_-%_final). Every attack-speed mod of the pool gives cast speed
     /// alike, so a casting monster's skill uses the same time.</summary>
-    public double AttackSeconds(double baseSeconds) => baseSeconds
-        / Math.Max(0.1, 1 + this["attack_speed_+%"] / 100.0)
+    public double AttackSeconds(double baseSeconds, bool spell = false) => baseSeconds
+        / Math.Max(0.1, 1 + this[spell ? "base_cast_speed_+%" : "attack_speed_+%"] / 100.0)
+        / (1 + this["monster_rarity_attack_cast_speed_+%_and_damage_-%_final"] / 100.0);
+
+    /// <summary>The attack time with a skill's own increased and more/less attack speed modifiers.</summary>
+    public double AttackSeconds(double baseSeconds, int skillIncreasedPct, int skillMorePct) => baseSeconds
+        / Math.Max(0.1, 1 + (this["attack_speed_+%"] + skillIncreasedPct) / 100.0)
+        / Math.Max(0.1, 1 + skillMorePct / 100.0)
+        / (1 + this["monster_rarity_attack_cast_speed_+%_and_damage_-%_final"] / 100.0);
+
+    /// <summary>The cast time with monster cast-speed mods and the skill's own base_cast_speed_+% /
+    /// active_skill_cast_speed_+%_final modifiers (e.g. Flame Mother -66%, Inua Totem -33%).</summary>
+    public double CastSeconds(double baseSeconds, int skillIncreasedPct = 0, int skillMorePct = 0) => baseSeconds
+        / Math.Max(0.1, 1 + (this["base_cast_speed_+%"] + this["attack_and_cast_speed_+%"] + skillIncreasedPct) / 100.0)
+        / Math.Max(0.1, 1 + skillMorePct / 100.0)
         / (1 + this["monster_rarity_attack_cast_speed_+%_and_damage_-%_final"] / 100.0);
 
     /// <summary>An attack time of <see cref="AttackSeconds"/> with <paramref name="extraPct"/> more increased attack speed (a
@@ -143,6 +230,11 @@ public sealed class MonsterModEffects(IReadOnlyDictionary<string, int> stats)
         _ => 0,
     };
 
+    public int MaximumResistance(DamageType type) => Math.Clamp(MaxResistance
+        + this["additional_maximum_all_resistances_%"]
+        + (type is DamageType.Fire or DamageType.Cold or DamageType.Lightning
+            ? this["additional_maximum_all_elemental_resistances_%"] : 0), 0, 90);
+
     /// <summary>Physical damage reduction (Carapaced, the god-touched mods), capped at Monster.ot's 75%.</summary>
     public int PhysicalReduction => Math.Clamp(this["base_additional_physical_damage_reduction_%"], 0, MaxPhysicalReduction);
 
@@ -162,10 +254,11 @@ public sealed class MonsterModEffects(IReadOnlyDictionary<string, int> stats)
 
     /// <summary>The factor on damage the monster takes: base_damage_taken_+% with <paramref name="increasedPct"/> (its
     /// shock, Glacial Wave's chill and the player's debuffs on it, which add to it) added (increased/reduced), and for
-    /// spells the rare mod's rare_monster_mod_spell_damage_taken_+%_final (less).</summary>
+    /// spells the rare mod's rare_monster_mod_spell_damage_taken_+%_final (less), and the handed-over more or less damage
+    /// taken stats (<see cref="HandOverMore(IReadOnlyCollection{string}, IReadOnlyCollection{string}, IReadOnlyCollection{string})"/>).</summary>
     public double DamageTaken(bool spell, double increasedPct = 0) => Math.Max(0, 1 + (this["base_damage_taken_+%"] + increasedPct) / 100.0)
         * (spell ? Math.Max(0, 1 + this["rare_monster_mod_spell_damage_taken_+%_final"] / 100.0) : 1)
-        * Math.Max(0, 1 + this["map_monster_damage_taken_+%_final_from_atlas_keystone"] / 100.0);
+        * Math.Max(0, 1 + this["map_monster_damage_taken_+%_final_from_atlas_keystone"] / 100.0) * More(_moreTaken);
 
     /// <summary>The chance to block an attack (monster_base_block_%), capped at Monster.ot's maximum_block_%.</summary>
     public int BlockChance => Math.Clamp(this["monster_base_block_%"], 0, MaxBlock);
@@ -200,6 +293,8 @@ public sealed class MonsterModCatalog(ModCatalog mods, string folder = "data")
     /// <summary>The stat the rarity's level table (MagicMonsterLifeScalingPerLevel, RareMonsterLifeScalingPerLevel)
     /// gives: Stats.dat row 9877. No Mods.dat row carries it; the server applies it.</summary>
     public const string RarityTableLifeStat = "monster_life_+%_final_from_rarity_table";
+    /// <summary>A map tier's more life and damage for its monsters (the area stats' tier block, MapAreaStats).</summary>
+    public const string MapHiddenLifeStat = "map_hidden_monster_life_+%_final", MapHiddenDamageStat = "map_hidden_monster_damage_+%_final";
     /// <summary>The area level from which rare monsters have the maps' mod counts (the first map level).</summary>
     public const int MapLevel = 68;
 
@@ -212,6 +307,11 @@ public sealed class MonsterModCatalog(ModCatalog mods, string folder = "data")
     {
         "maximum_life_+%", "damage_+%", "physical_damage_+%",
         "physical_damage_%_to_add_as_fire", "physical_damage_%_to_add_as_cold", "physical_damage_%_to_add_as_lightning",
+        "base_physical_damage_%_to_convert_to_fire", "base_physical_damage_%_to_convert_to_cold",
+        "base_physical_damage_%_to_convert_to_lightning", "base_physical_damage_%_to_convert_to_chaos",
+        "damage_+%_when_on_low_life", "attack_speed_+%_when_on_low_life", "cast_speed_+%_when_on_low_life",
+        "movement_velocity_+%_when_on_low_life", "monster_enrages_on_low_life_text",
+        "deal_chaos_damage_per_second_for_10_seconds_on_hit",
         "non_chaos_damage_to_add_as_chaos_damage_%", "attack_speed_+%", "base_cast_speed_+%", "base_movement_velocity_+%",
         "base_fire_damage_resistance_%", "base_cold_damage_resistance_%", "base_lightning_damage_resistance_%",
         "base_chaos_damage_resistance_%", "base_resist_all_elements_%", "base_additional_physical_damage_reduction_%",
@@ -219,10 +319,15 @@ public sealed class MonsterModCatalog(ModCatalog mods, string folder = "data")
         "life_regeneration_rate_per_minute_%", "rare_monster_mod_spell_damage_taken_+%_final", "base_damage_taken_+%",
         "monster_base_block_%", "base_cannot_be_stunned", "hit_damage_+%_per_10%_missing_enemy_life",
         "self_take_no_extra_damage_from_critical_strikes", "avoid_impale_%", "cannot_have_life_leeched_from",
+        "global_bleed_on_hit", "bleeding_damage_+%", "base_bleed_duration_+%", "monster_bleeding_damage_+%_final",
+        "global_poison_on_hit", "base_poison_damage_+%", "base_poison_duration_+%", "monster_poison_damage_+%_final",
+        "bleed_on_hit_with_attacks_%", "base_attacks_poison", "chance_to_poison_on_hit_with_attacks_%",
+        "base_chance_to_poison_on_hit_%", "all_damage_can_poison",
         "cannot_have_energy_shield_leeched_from", "base_self_ignite_duration_-%",
         "chill_effectiveness_on_self_+%", "base_self_freeze_duration_-%",
         "shocked_effect_on_self_+%", "action_speed_cannot_be_reduced_below_base", "movement_speed_cannot_be_reduced_below_base",
         "reflect_non_damaging_ailments_%_chance", "monster_chance_to_not_flee_%", "immune_to_culling_strike",
+        MapHiddenLifeStat, MapHiddenDamageStat,
     };
 
     /// <summary>Stats that only stop something the server does not do to monsters yet (curses, wither): true as they
@@ -385,6 +490,10 @@ public sealed class MonsterModCatalog(ModCatalog mods, string folder = "data")
         if (RarityTableLifePct(rarity, level) is int table and > 0) Add(RarityTableLifeStat, table);
         return new MonsterModSet(list, nameWords, new MonsterModEffects(stats));
     }
+
+    /// <summary>The fixed Mods.dat rows referenced by a MonsterVarieties row, rolled once when the monster spawns.</summary>
+    public IReadOnlyList<ItemMod> Species(IReadOnlyList<int> rows, Random rng) =>
+        [.. rows.Select(row => mods.Row(row)).OfType<ModCatalog.Mod>().Select(m => m.Roll(ModSection.Explicit, rng))];
 
     (int MaxPrefix, int MaxSuffix) MaxAffixes(MonsterRarity rarity)
     {

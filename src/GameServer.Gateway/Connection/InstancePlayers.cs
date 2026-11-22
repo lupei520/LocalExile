@@ -29,11 +29,113 @@ public static class InstanceEvents
 {
     /// <summary>An instance to join for a transfer without a chosen one (a party member's), 0 for the default choice.</summary>
     public static readonly GameEvent<Func<ClientState, PendingTransfer, ulong>> TransferInstance = new();
+
+    /// <summary>The area stats a new instance is played with (0x1d's first stat list, 1-based Stats ids): the client's
+    /// level generator reads them, so the Gateway generates the level with the same list. Asked once per instance, by
+    /// its first connection, before that connection's state exists; the answers are summed.</summary>
+    public static readonly GameEvent<Func<AreaStatsRequest, IReadOnlyDictionary<uint, int>?>> AreaStats = new();
+
+    /// <summary>The league's answers to <see cref="AreaStats"/>, summed; a failing answer counts as none.</summary>
+    public static IReadOnlyDictionary<uint, int> ComposeAreaStats(LeagueRuntime league, AreaStatsRequest request)
+    {
+        var sum = new Dictionary<uint, int>();
+        foreach (var compose in AreaStats.For(league))
+        {
+            IReadOnlyDictionary<uint, int>? part;
+            try { part = compose(request); }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"[gateway] area stats of 0x{request.Area:x4} for {request.Character}: {ex.GetType().Name}: {ex.Message}");
+                continue;
+            }
+            foreach (var (key, value) in part ?? new Dictionary<uint, int>()) sum[key] = sum.GetValueOrDefault(key) + value;
+        }
+        return sum;
+    }
+
+    /// <summary>The league content category the instance is played in (S→C 0x1d +0x28, client world +0xd0;
+    /// <see cref="GameServer.Core.World.LeagueCategory"/>): the client's topology pick, SpecialMapPins <c>__col5</c> and the
+    /// object types' <c>league_category</c> read it, so the Gateway generates the level with it too. The first answer of
+    /// the league's modules wins; none is 60.</summary>
+    public static readonly GameEvent<Func<AreaStatsRequest, int?>> LeagueCategory = new();
+
+    /// <summary>The league's first answer to <see cref="LeagueCategory"/>, or 60; a failing answer counts as none.</summary>
+    public static int ComposeLeagueCategory(LeagueRuntime league, AreaStatsRequest request)
+    {
+        foreach (var compose in LeagueCategory.For(league))
+        {
+            int? value;
+            try { value = compose(request); }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"[gateway] league category of 0x{request.Area:x4} for {request.Character}: {ex.GetType().Name}: {ex.Message}");
+                continue;
+            }
+            if (value is not null) return GameServer.Core.World.LeagueCategory.Clamp(value);
+        }
+        return GameServer.Core.World.LeagueCategory.None;
+    }
+
+    /// <summary>The terrain plugin states a new instance is played with (S→C 0x1d extra data, second flag byte bit 0: per
+    /// plugin its TerrainPlugins <c>__col1</c> id and the plugin's bytes). The client's plugin builds its part of the level
+    /// from them, so the Gateway generates the level with the same. Asked once per instance
+    /// by its first connection, with the area stats; per plugin the last answer wins (a mod after the modules).</summary>
+    public static readonly GameEvent<Func<AreaStatsRequest, IReadOnlyList<(ushort Plugin, byte[] State)>?>> TerrainPluginStates = new();
+
+    /// <summary>The league's answers to <see cref="TerrainPluginStates"/>, the last per plugin, a failing answer counting as
+    /// none. Only a state for the area's own plugin, of a plugin the server's generator ports, is kept: the client would
+    /// build any other plugin's part of the level and the server could not.</summary>
+    public static IReadOnlyList<(ushort Plugin, byte[] State)> ComposeTerrainPluginStates(LeagueRuntime league, AreaStatsRequest request)
+    {
+        var states = new Dictionary<ushort, byte[]>();
+        foreach (var compose in TerrainPluginStates.For(league))
+        {
+            IReadOnlyList<(ushort Plugin, byte[] State)>? part;
+            try { part = compose(request); }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"[gateway] terrain plugin states of 0x{request.Area:x4} for {request.Character}: {ex.GetType().Name}: {ex.Message}");
+                continue;
+            }
+            foreach (var (plugin, state) in part ?? [])
+            {
+                if (states.ContainsKey(plugin)) Console.WriteLine($"[gateway] terrain plugin {plugin} state of 0x{request.Area:x4} replaced by a later answer");
+                states[plugin] = state;
+            }
+        }
+        var own = AreaTerrainPlugins.Of(request.Area);
+        foreach (var plugin in states.Keys.ToList())
+            if (own is not { } o || o.Id != plugin || !GameServer.Data.Terrain.Generation.LevelGenerator.PortsPlugin(o.Name))
+            {
+                Console.WriteLine($"[gateway] terrain plugin {plugin} state of 0x{request.Area:x4} dropped: not the area's own plugin, or not ported");
+                states.Remove(plugin);
+            }
+        return [.. states.Select(p => (p.Key, p.Value))];
+    }
+
+    /// <summary>Two stat lists summed (the area stats and the league's own, both sent in 0x1d's first list).</summary>
+    public static IReadOnlyDictionary<uint, int>? Merge(IReadOnlyDictionary<uint, int>? a, IReadOnlyDictionary<uint, int>? b)
+    {
+        if (a is not { Count: > 0 }) return b;
+        if (b is not { Count: > 0 }) return a;
+        var merged = new Dictionary<uint, int>(a);
+        foreach (var (key, value) in b) merged[key] = merged.GetValueOrDefault(key) + value;
+        return merged;
+    }
 }
 
-public sealed record MonsterView((int X, int Y) At, (int X, int Y) To, uint Life);
+/// <summary>What an instance's area stats are composed from: the character whose connection opens it, its league, the
+/// area (WorldAreas HASH16) and the map it was opened with (<see cref="InstanceState.Map"/>), null outside a map.</summary>
+public sealed record AreaStatsRequest(string Character, string? League, ushort Area, MapDevice.Run? Map);
+
+public sealed record MonsterView((int X, int Y) At, (int X, int Y) To, uint Life)
+{
+    public byte ActorStance { get; init; }
+    public bool CreatedAsCorpse { get; init; }
+}
 public sealed record SharedMonsterOrigin(uint Type, GameServer.Core.Protocol.Instance.MonsterObject Object, ushort Row, byte Level, MonsterRarity Rarity);
-public sealed record SharedMonster(uint Id, SharedMonsterOrigin Origin, SpawnedMonster Source, int X, int Y, (int X, int Y) Destination, uint Life);
+public sealed record SharedMonster(uint Id, SharedMonsterOrigin Origin, SpawnedMonster Source, int X, int Y, (int X, int Y) Destination,
+    uint Life, uint EnergyShield = 0, uint MaximumEnergyShield = 0);
 
 public partial class Program
 {
@@ -86,6 +188,8 @@ public sealed partial class ClientState
     public readonly HashSet<uint> SeenGround = [];
     /// <summary>The instance's monsters as this client was last shown them (SharedMonsters.cs SyncInstanceMonsters).</summary>
     public readonly Dictionary<uint, MonsterView> MonsterViews = [];
+    /// <summary>Instance scene snapshots already created on this connection, guarded by Monsters.</summary>
+    public readonly HashSet<uint> SceneViews = [];
     /// <summary>The instance's monsters out of this client's wake zone (it was sent 0x1aa for them: Resync.KeepWakeZone).
     /// A monster is asleep (SpawnedMonster.Asleep: no AI, its walk stopped) only when it is out of every client's.</summary>
     public readonly HashSet<uint> AsleepMonsters = [];

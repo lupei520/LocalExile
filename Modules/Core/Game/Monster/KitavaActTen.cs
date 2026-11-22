@@ -17,12 +17,19 @@ static partial class KitavaActTen
     internal static bool IsBody(MonsterCatalog.Variety? v) => v?.Id == Body;
     internal static bool IsActor(MonsterCatalog.Variety? v) => v?.Id is Body or Heart or Sin or Innocence;
     internal static LifePhaseGate? Phases(MonsterCatalog.Variety v) => v.Id is Body or Heart ? new([66, 33, 1]) : null;
-    internal const string Epilogue = "2_11_endgame_town", PortalType = "Metadata/QuestObjects/Act10/EpiloguePortal";
+    internal const string Epilogue = "2_11_endgame_town", Docks = "2_10_town",
+        PortalType = "Metadata/QuestObjects/Act10/EpiloguePortal";
     internal const uint EpilogueLabel = 410179532; // ClientStrings.EpilogueActName2; localized by the client.
 
     internal static AreaTransitionObject PortalFor(ClientState c, AreaTransitionObject portal) =>
         c.Layout.Id == Area && portal.SourceType == PortalType && AreaTransitionCatalog.HashOf(Epilogue) is { } destination
             ? portal with { DestinationHash16 = destination, Label = EpilogueLabel } : portal;
+
+    // Karui Shores' named entrance is connected to the docks. The direct epilogue portal
+    // uses that same arrival instead of the default waypoint cell.
+    internal static ushort? ArrivalSource(string area, ushort destination) =>
+        area == Area && destination == AreaTransitionCatalog.HashOf(Epilogue)
+            ? AreaTransitionCatalog.HashOf(Docks) : null;
 
     // The quest table supplies the native portal's position/model. Its server destination is the epilogue directly.
     // Replace only this connection's exit so cached layouts and already-open arenas behave alike after a module reload.
@@ -151,6 +158,14 @@ static partial class KitavaActTen
             {
                 if (SkillsFor(c, body.Variety!, body.Level) is { } skills)
                 { var w = c.Wire; await SendWorldRecord(w.Remote, w.Stream, w.Ciphers, c, id, InstanceEntities.PlayerSkillsChange(id, skills, []), "[Kitava A10] native skill roster"); }
+                foreach (uint ally in new[] { sinId, innocenceId }.Where(ally => ally != 0))
+                {
+                    KeepAllyVisible(c, ally);
+                    if (c.MonsterViews.ContainsKey(ally) && c.Monsters.TryGetValue(ally, out var m)
+                        && m.Variety!.ComponentsOrBase.ToList().IndexOf("Transitionable") is int component and >= 0)
+                    { var w = c.Wire; await SendWorldRecord(w.Remote, w.Stream, w.Ciphers, c, ally,
+                        InstanceEntities.TransitionableUpdate(ally, (byte)component, 2), null); }
+                }
                 if (stage == 10) RegisterSin(c);
             }
         }
@@ -190,10 +205,12 @@ static partial class KitavaActTen
         {
             var v = Monsters.Find(type) ?? throw new InvalidOperationException("Missing Kitava ally");
             uint obj = await SpawnMonster(c.Wire.Remote, c.Wire.Stream, c.Wire.Ciphers, c, v, body.Level, MonsterRarity.Unique,
-                at.X, at.Y, friendly: true, rotation: anchor.Rotation, scripted: true);
+                at.X, at.Y, friendly: true, rotation: anchor.Rotation, scripted: true, instanceOwned: true);
             if (obj == 0) throw new InvalidOperationException("Unsupported Kitava ally");
-            lock (c.Monsters) { var m = c.Monsters[obj]; m.SummonerId = id; m.EntranceGrace = true; }
-            if (c.MinionOrigins.TryRemove(obj, out var origin)) c.Instance.World.MonsterOrigins[obj] = origin;
+            lock (c.Monsters)
+            {
+                var m = c.Monsters[obj]; m.SummonerId = id; m.EntranceGrace = true;
+            }
             return obj;
         }
         async Task Allies(ClientState c, double now)
@@ -202,10 +219,16 @@ static partial class KitavaActTen
             if (innocenceId == 0) innocenceId = await Ally(c, Innocence, innocenceAt);
             foreach (uint obj in new[] { sinId, innocenceId })
             {
+                KeepAllyVisible(c, obj);
                 var m = c.Monsters[obj]; int index = m.Variety!.ComponentsOrBase.ToList().IndexOf("Transitionable");
                 if (index >= 0) await All(obj, InstanceEntities.TransitionableUpdate(obj, (byte)index, 2));
                 await Basic(c, obj, 16641, now, 4.833, id);
             }
+        }
+        static void KeepAllyVisible(ClientState c, uint id)
+        {
+            if (c.Instance.World.MonsterOrigins.TryGetValue(id, out var origin))
+                c.Instance.World.MonsterOrigins[id] = origin with { Object = origin.Object with { TransitionState = 2 } };
         }
         public async Task Step(ClientState c, double now)
         {

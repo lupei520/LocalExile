@@ -20,6 +20,7 @@ public sealed class PlayerWalk
     private readonly int _w, _h, _size;
     private readonly ClientPathfinder.SearchLimit _limit;
     private double _speed;
+    private double _movementBlockedUntil = double.NegativeInfinity;
     private List<Segment> _segments = [];
     private (int X, int Y) _rest;
     private double _restSince;
@@ -63,6 +64,16 @@ public sealed class PlayerWalk
     }
 
     public double Speed => _speed;
+
+    /// <summary>Refuses new walk orders until the given simulation time: an order leaves the walker where it stands. The
+    /// walk under way goes on until the caller stops it (with an order). Teleports remain possible.</summary>
+    public void BlockMovementUntil(double until, double now)
+    {
+        if (until <= now) return;
+        _movementBlockedUntil = Math.Max(_movementBlockedUntil, until);
+    }
+
+    public bool MovementBlocked(double now) => now < _movementBlockedUntil;
 
     /// <summary>The frame a time's messages take effect in on this client, if it runs on frames: a lockstep client applies
     /// them at the frame's start, and its walkers only move on frames.</summary>
@@ -377,6 +388,16 @@ public sealed class PlayerWalk
         return walk.Count > 0 && walk[0].T0 <= now && now < walk[^1].End;
     }
 
+    /// <summary>The exact part of an interval the walker is under way, with holds and arrival boundaries included.</summary>
+    public double MovingSeconds(double from, double until)
+    {
+        if (!(until > from)) return 0;
+        double seconds = 0;
+        foreach (var segment in _segments)
+            seconds += Math.Max(0, Math.Min(segment.End, until) - Math.Max(segment.T0, from));
+        return Math.Min(until - from, seconds);
+    }
+
     /// <summary>Where the current walk ends.</summary>
     public (int X, int Y) Destination => _segments.Count == 0 ? _rest : _segments[^1].Cells[^1];
 
@@ -459,6 +480,11 @@ public sealed class PlayerWalk
     {
         now = Frame(now);
         var here = At(now, out double fraction);
+        if (MovementBlocked(now))
+        {
+            Teleport(here.X, here.Y, now);
+            return here;
+        }
         var bodies = _blockers();
         _precision = precision;
         // MoveTo tries the goal where the walker stands first (0x141e81950): in range with the line to the target's body,

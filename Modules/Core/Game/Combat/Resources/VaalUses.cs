@@ -14,7 +14,9 @@ public static partial class Game
 {
     // A Vaal name never opts into the generic area fallback. Each executor is admitted explicitly.
     public static bool VaalExecutor(ClientState conn, int effect) =>
-        SkillsFor(conn).EffectId(effect) is "VaalGroundSlam" or "VaalFireball" or "VaalSpark" or "VaalMoltenStrike";
+        SkillsFor(conn).EffectId(effect) is "VaalGroundSlam" or "VaalFireball" or "VaalSpark" or "VaalMoltenStrike"
+            or VaalImmortalCallEffect or "VaalHaste" or "VaalSmite"
+            || IsVaalMinion(SkillsFor(conn).EffectId(effect)) || VaalAuras.ContainsKey(SkillsFor(conn).EffectId(effect) ?? "");
     static double VaalResourceTime(ClientState conn) => conn.LeavingArea && conn.RampageTransferAt is double frozen
         ? frozen : ProjectileWorldTime(conn);
 
@@ -31,7 +33,7 @@ public static partial class Game
     static VaalUseReservation? PlanVaalUse(ClientState conn, ushort id)
     {
         var gem = SupportedSkill(conn, id);
-        if (!gem.RequirementsMet || WeaponRestricted(conn, gem.Effect) is not null
+        if (!gem.RequirementsMet || !VaalMinionAvailable(conn, id) || WeaponRestricted(conn, gem.Effect) is not null
             || SkillsFor(conn).VaalBudget(gem.Effect, gem.Level) is not { } definition) return null;
         var player = CharacterPlayerStats(conn);
         int Get(string name) => VaalSoulInput(conn, player, gem.Stats, name);
@@ -45,15 +47,18 @@ public static partial class Game
                 Get("base_rage_cost_efficiency_+%"), free));
         uint souls = conversion || free ? 0 : (uint)VaalSoulCost.Required(definition.BaseCost, Get);
         uint mana = free ? 0 : (uint)Math.Max(0, SupportedStats(conn, id).GetValueOrDefault(Stats.Key("mana_cost") ?? 0));
-        // Lifetap turns the whole upfront cost into Life.
+        // Lifetap and Blood Magic turn the whole upfront Mana cost into Life.
         uint life = 0;
-        if (!free && Lifetap.ConvertsCostToLife(gem.Stats))
+        if (!free && Lifetap.ConvertsCostToLife(gem.Stats, player))
         {
             life = mana;
             mana = 0;
         }
         int preventionMs = SkillsFor(conn).SoulGainPreventionMs(gem.Effect, gem.Level);
-        double preventionBase = Get("modifiers_to_skill_effect_duration_also_affect_soul_prevention_duration") != 0
+        // Vaal auras: "Modifiers to Buff Duration also apply to this Skill's Soul Gain Prevention".
+        bool buffScaled = Get("modifiers_to_buff_effect_duration_also_affect_soul_prevention_duration") != 0;
+        double preventionBase = buffScaled ? VaalAuraSeconds(preventionMs, player, gem.Stats, SkillDurationModifiers.Kinds.Buff)
+            : Get("modifiers_to_skill_effect_duration_also_affect_soul_prevention_duration") != 0
             ? SkillDurationModifiers.Seconds(preventionMs, n => GolemStat(player, n), n => GolemStat(gem.Stats, n))
             : preventionMs / 1000d;
         double prevention = Get("vaal_skill_does_not_apply_soul_gain_prevention") != 0
@@ -102,16 +107,29 @@ public static partial class Game
                 throw new InvalidOperationException("Vaal soul reservation changed inside admission");
         }
         conn.PlayerMana -= plan.Mana;
-        if (plan.Life > 0)
-        {
-            conn.PlayerLife -= plan.Life;
-            Lifetap.Spend(conn, SupportedSkill(conn, plan.Skill).Stats, (int)plan.Life, now);
-        }
+        conn.PlayerLife -= plan.Life;
         ManaSpentLocked(conn, plan.Mana, stats);
+        if (plan.Life > 0 || plan.Mana > 0)
+            ApplyPaidSupportCostsLocked(conn, plan.Skill, SupportedSkill(conn, plan.Skill).Stats, plan.Mana, (int)plan.Life, now);
         if (attackDeadline is double next) conn.NextAttackAt = next;
         conn.VaalPreventionUntil = Math.Max(conn.VaalPreventionUntil, now + plan.PreventionSeconds);
+        Console.WriteLine($"[gateway] Vaal use paid: skill 0x{plan.Skill:x4} {SkillsFor(conn).EffectId(plan.Effect)}, " +
+            $"-{plan.Souls} souls, -{plan.Rage} Rage, soul gain prevention {plan.PreventionSeconds:0.##} s (until t={conn.VaalPreventionUntil:0.000})");
         conn.VaalUse = plan with { Action = conn.ActionCount, Epoch = conn.ProjectileEpoch,
             CriticalRoll = CaptureSkillCriticalRoll(conn, plan.Skill), RecoveryGeneration = conn.ActionInterruptionGeneration };
+    }
+
+    public const string MaximumPowerOnVaalUse = "gain_maximum_power_charges_on_vaal_skill_use";
+    public static void GrantVaalUseChargesLocked(ClientState conn, double at)
+    {
+        if (conn.Paused || conn.Closed || conn.LeavingArea || conn.PlayerLife == 0 || !CurrentGameWork) return;
+        var stats = CharacterPlayerStats(conn);
+        int Get(string name) => Stats.Key(name) is uint key ? stats.GetValueOrDefault(key) : 0;
+        if (Get(MaximumPowerOnVaalUse) <= 0) return;
+        var session = ChargesOf(conn); session.Observe(Get);
+        var step = session.Admit(at, [new ChargeEvent.Grant(ChargeType.Power, session.Limits(ChargeType.Power).Maximum,
+            MaximumPowerOnVaalUse)], Get, () => WeaponProfileFor(conn), true, Random.Shared);
+        if (step.CountsChanged) { conn.Pools = PoolsFor(conn, conn.Pools.Level); conn.ApplyMovementSpeed(); }
     }
 
     static VaalUseReservation? ExecuteVaalUse(ClientState conn, ushort id, int effect)
@@ -122,6 +140,8 @@ public static partial class Game
                 || paid.Effect != effect || paid.Action != conn.ActionCount || paid.Epoch != conn.ProjectileEpoch
                 || !VaalAdmissionCurrent(conn, paid) || !PlayerActionCurrent(conn, paid.Action)) return null;
             paid.Executed = true;
+            conn.RecentEvents.Record(StatConditions.UsedVaalSkill, VaalResourceTime(conn));
+            GrantVaalUseChargesLocked(conn, VaalResourceTime(conn));
             return paid;
         }
     }
@@ -169,6 +189,8 @@ public static partial class Game
             await SendRage(remote, stream, ciphers, conn);
             if (!Current()) return;
             await SendVaalSouls(remote, stream, ciphers, conn);
+            if (!Current()) return;
+            await SendChargeStats(remote, stream, ciphers, conn, "accepted Vaal use");
             if (!Current()) return;
             await SendSkillCost(remote, stream, ciphers, conn, paid.Life, "Vaal use paid");
         }

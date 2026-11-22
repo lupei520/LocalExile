@@ -68,6 +68,12 @@ public static partial class Game
         ClientState conn, uint npcId, SpawnedNpc npc, NpcCatalog.Talk talk, bool applyRowRules)
     {
         if (TalkStartFlag(conn, talk) is { } start) await SetQuestFlags(remote, stream, ciphers, conn, [start]);
+        if (!applyRowRules && talk.StartLeagueFlag is int startLeague && GameEvents.UsesNpcLeagueFlags(conn, npc.Npc))
+        {
+            bool has;
+            lock (conn.Monsters) has = conn.LeagueQuestFlags.Contains(startLeague);
+            if (!has) await SetLeagueQuestFlags(remote, stream, ciphers, conn, [startLeague]);
+        }
         if (applyRowRules && QuestsOf(conn).OnTalkRow(talk.Row) is { Count: > 0 } byRow)
             await SetQuestFlags(remote, stream, ciphers, conn, byRow);
         await OnQuestTalk(remote, stream, ciphers, conn, npcId, npc, talk);
@@ -79,10 +85,12 @@ public static partial class Game
     public static async Task<bool> EndTalkScript(string remote, NetworkStream stream, ConnectionCiphers ciphers, ClientState conn, uint npcId,
         SpawnedNpc npc, NpcCatalog.Talk talk)
     {
+        if (await BanditChoices.OpenVote(conn, npcId, npc, talk)) return true;
         if (talk.NextChat is int next && Npcs.Value.TalkOf(npc.Npc, next) is { } page)
         {
             conn.InNpcTalk = true;
             conn.NpcFinishFlag = page.FinishFlag;
+            conn.NpcFinishLeagueFlag = GameEvents.UsesNpcLeagueFlags(conn, npc.Npc) ? page.FinishLeagueFlag : null;
             conn.NpcTalkScript = EndsWithScript(page) ? page : null;
             await ApplyQuestConversationStart(remote, stream, ciphers, conn, npcId, npc, page, applyRowRules: false);
             await Send(remote, stream, ciphers, InstanceNpcs.Talk(npcId, (byte)page.Index),
@@ -93,6 +101,7 @@ public static partial class Game
         conn.TalkingTo = 0;
         conn.InNpcTalk = false;
         conn.NpcFinishFlag = null;
+        conn.NpcFinishLeagueFlag = null;
         conn.NpcTalkScript = null;
         await Send(remote, stream, ciphers, InstanceNpcs.Talk(0), $"0x0084 object 0: {npc.Npc.Name}'s dialogue ends (FinishNPCChat, NPCTalk {talk.Row})");
         if (talk.OpensScreen is { } screen)
@@ -110,7 +119,8 @@ public static partial class Game
             }
             // The fade (Script2 FadeToBlack) is the client's; the move follows after the script's delay.
             if (delay > 0) await Task.Delay(TimeSpan.FromSeconds(Math.Min(delay, 5)));
-            await ChangeArea(remote, stream, ciphers, conn, new PendingTransfer(hash, 0, false, AtSpawn: true),
+            bool useShoreEntrance = conn.Layout.Id == KitavaActTen.Docks && area == KitavaActTen.Epilogue;
+            await ChangeArea(remote, stream, ciphers, conn, new PendingTransfer(hash, 0, false, AtSpawn: !useShoreEntrance),
                 $"{npc.Npc.Name}: {talk.Option} (AreaTransitionTo {area}, {index})");
         }
         return true;

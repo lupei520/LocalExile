@@ -52,14 +52,24 @@ public static partial class Game
             var wanted = flags.Distinct().ToList();
             var clientBefore = PlayerQuestFlags(conn);
             var ownBefore = conn.QuestFlagsSnapshot();
-            var had = wanted.ToDictionary(f => f, f => Quests.ClientHas(f, ownBefore, clientBefore));
+            bool InstanceHas(string flag) => conn.Instance?.HasState(flag) == true;
+            var had = wanted.ToDictionary(f => f, f => Quests.IsInstanceFlag(f)
+                ? InstanceHas(f) : Quests.ClientHas(f, ownBefore, clientBefore));
             var changed = new List<string>();
+            List<string>? instanceChanges = null;
             foreach (string flag in wanted)
-                // A flag every character is given (Quests.EveryCharacter) but has not earned yet is earned now: saved, though
-                // the client may have had it (Kitava's death sets EndGameAvailable, which a hideout and the maps had).
+            {
+                if (Quests.IsInstanceFlag(flag))
+                {
+                    if (conn.Instance is { } instance && (on ? instance.SetState(flag) : instance.ClearState(flag)))
+                        (instanceChanges ??= []).Add(flag);
+                    continue;
+                }
+                // An earned flag is saved even if the client had it as an unearned flag before.
                 if (on ? conn.QuestFlags.Add(flag) | conn.UnearnedQuestFlags.Remove(flag) : conn.QuestFlags.Remove(flag)) changed.Add(flag);
-            if (changed.Count == 0) return null;
-            CharacterSaves.ChangeQuestFlags(CharacterName(conn), changed, on);
+            }
+            if (changed.Count == 0 && instanceChanges is null) return null;
+            if (changed.Count > 0) CharacterSaves.ChangeQuestFlags(CharacterName(conn), changed, on);
             // A flag with refund points (QuestStaticRewards) was credited by the save: the balance follows it.
             if (on && changed.Any(f => QuestStaticRewards.Default.Value.Find(f) is { RefundPoints: > 0 }))
             {
@@ -73,7 +83,8 @@ public static partial class Game
             }
             var all = PlayerQuestFlags(conn);
             var own = conn.QuestFlagsSnapshot();
-            bool Has(string flag) => Quests.ClientHas(flag, own, all);
+            bool Has(string flag) => Quests.IsInstanceFlag(flag) ? InstanceHas(flag) : Quests.ClientHas(flag, own, all);
+            if (instanceChanges is not null) changed.AddRange(instanceChanges);
             var effective = Quests.EffectiveChanges(changed, f => had[f], Has);
             List<uint> gone = [.. conn.QuestRoomObjects.Where(o => effective.Contains(o.Value.Flag) && Has(o.Value.Flag)).Select(o => o.Key)];
             foreach (uint id in gone) conn.QuestRoomObjects.Remove(id);
@@ -106,14 +117,21 @@ public static partial class Game
         if (ChangesStaticRewards(change.Changed))
             await SendPassives(remote, stream, ciphers, conn);
         await UpdateShownTransitions(remote, stream, ciphers, conn, $"quest flags {string.Join(", ", change.Effective)}");
+        if (change.Effective.Any(Quests.IsInstanceFlag))
+        {
+            var instanceFlags = change.Effective.Where(Quests.IsInstanceFlag).ToArray();
+            foreach (var peer in conn.Instance.Presence.PlayersExcept(conn.PeerId))
+                if (peer.Owner is { } other) QueueDoorRefresh(other, instanceFlags);
+        }
         await UpdateQuestNpcs(remote, stream, ciphers, conn, $"quest flags {string.Join(", ", change.Effective)}");
         if (change.Effective.Contains(GlyphQuest.PlacedGlyphs))
             await ChangeSubmergedPassage(remote, stream, ciphers, conn, ClientHasQuestFlag(conn, GlyphQuest.PlacedGlyphs));
         // The quest engine's objects and chests whose state follows a flag (World/Quest/QuestEngine.cs).
         await UpdateQuestObjectStates(remote, stream, ciphers, conn, change.Effective);
         foreach (uint id in change.Removed)
-            await Send(remote, stream, ciphers, [], $"0x02bd remove room object 0x{id:x} (quest flag set)", atGate: () =>
+            await SendWorldRemoval(remote, stream, ciphers, conn, id, $"0x02bd remove room object 0x{id:x} (quest flag set)", atGate: () =>
             { lock (conn.Monsters) return conn.Closed || conn.LeavingArea || conn.QuestRoomObjects.ContainsKey(id) ? null : InstanceProtocol.RemoveObject(id); });
+        if (on) await CharacterVoiceLines.OnQuestFlagsPublishedHeld(conn, change.Effective);
     }
 
     // Whole flag sets are projections, not snapshots: combat can commit while a normal setter awaits the cipher gate.
@@ -163,19 +181,47 @@ public static partial class Game
         return count > 0 && done == count;
     }
 
-    // C→S 0x212: the Labyrinth the plaza's select window chose (1 Normal … 4 Eternal). With its trials done the door in front
-    // of the way in opens in this instance and the way in shows (to today's first room; only the Normal Labyrinth is built).
+    public static string? LabyrinthAdmissionFailure(ClientState conn, int tier)
+    {
+        if (tier is not (1 or 2)) return "this difficulty is not supported";
+        if (tier == 2 && conn.Pools.Level < 40) return "requires level 40";
+        if (tier == 2 && !conn.HasQuestFlag("LabyrinthComplete1")
+            && !conn.MainAscendancy.EarnedAwards.Contains(global::AscendancyRules.AwardKeys[0]))
+            return "requires completing the Normal Labyrinth";
+        return LabyrinthTrialsDone(conn, tier, out int done, out int count)
+            ? null : $"requires all {count} trials ({done} completed)";
+    }
+
+    public static string? OpenLabyrinthEntrance(ClientState conn, int tier, uint day)
+    {
+        lock (conn.Monsters)
+        {
+            if (conn.Layout.Id != LabyrinthDay.Plaza || conn.LabyrinthEntry is not null || conn.Closed || conn.LeavingArea)
+                return "the plaza entrance cannot be changed";
+            if (LabyrinthAdmissionFailure(conn, tier) is { } failure) return failure;
+
+            var (id, portal) = conn.Layout.AreaTransitions.FirstOrDefault(t => t.Transition.SourceType == LabyrinthDay.Entrance);
+            if (portal is null || LabyrinthDay.EntryFor(day, tier) is not { } entry) return "the first room is unavailable";
+            conn.ReplaceAreaTransition(id, portal with { DestinationHash16 = entry.Destination });
+            conn.LabyrinthEntry = entry;
+            return null;
+        }
+    }
+
+    // C→S 0x212: the plaza's choice opens a door and shows the selected day's first room for this player.
     public static async Task ChooseLabyrinth(string remote, NetworkStream stream, ConnectionCiphers ciphers, ClientState conn, byte tier)
     {
         if (conn.Layout.Id != LabyrinthDay.Plaza) return;
-        bool done = LabyrinthTrialsDone(conn, tier, out int have, out int count);
-        Console.WriteLine($"[gateway] {remote} <= 0x0212 Labyrinth {tier} chosen: {have} of {count} of its trials done");
-        if (tier != 1)
+        string? failure;
+        try { failure = OpenLabyrinthEntrance(conn, tier, LabyrinthDay.Seed); }
+        catch (Exception ex) when (ex is InvalidDataException or FileNotFoundException)
+        { failure = ex.Message; }
+        if (failure is not null)
         {
-            Console.WriteLine($"[gateway] {remote} Labyrinth {tier}: only the Normal Labyrinth is built, the door stays shut");
+            Console.WriteLine($"[gateway] {remote} <= 0x0212 Labyrinth {tier} refused: {failure}");
             return;
         }
-        if (!done || !conn.Instance.SetState(LabyrinthDay.PlazaDoorOpen)) return;
+        Console.WriteLine($"[gateway] {remote} <= 0x0212 Labyrinth {tier} chosen");
         await UpdateQuestObjectStates(remote, stream, ciphers, conn, [LabyrinthDay.PlazaDoorOpen]);
         await UpdateShownTransitions(remote, stream, ciphers, conn, "the Labyrinth's door opens");
     }
@@ -196,6 +242,10 @@ public static partial class Game
     // they do not, so a league without them has the layout as generated.
     public static bool TransitionShown(ClientState conn, uint id, AreaTransitionObject transition)
     {
+        if (conn.Layout.Id == LabyrinthDay.Plaza && transition.SourceType == LabyrinthDay.Entrance)
+            return conn.LabyrinthEntry?.Destination == transition.DestinationHash16;
+        // A gate into an ExtraTerrainFeatures sub-area stands only where a module of the league fills it.
+        if (transition.Feature is { } feature && !GameEvents.FillsFeature(conn, feature)) return false;
         if (Sirus.GateShown(conn, transition) is bool sirusShown) return sirusShown;
         if (DepravedTrinity.GateShown(conn, id, transition) is bool shown) return shown;
         if (KitavaActFive.GateShown(conn, transition) is bool kitavaShown) return kitavaShown;
@@ -245,7 +295,8 @@ public static partial class Game
     // its ways by these, so the server's checks follow them.
     public static bool ClientHasQuestFlag(ClientState conn, string flag)
     {
-        if (Quests.IsInstanceFlag(flag)) return conn.Instance.HasState(flag);
+        if (Quests.IsInstanceFlag(flag))
+            return flag == LabyrinthDay.PlazaDoorOpen ? conn.LabyrinthEntry is not null : conn.Instance.HasState(flag);
         if (conn.HasQuestFlag(flag)) return true;
         if (Quests.Rows([flag]) is not [int row]) return false;
         bool inHideout = HideoutCatalog.ByArea(conn.Layout.Hash) is not null || conn.Layout.Hash == StashCatalog.DelveHub;
@@ -312,6 +363,23 @@ public static partial class Game
     }
 
     public static bool LyingOnBeach(ClientState conn) => conn.PeerTemplate is { WashedUp: true } && !conn.TutorialGettingUp;
+
+    // C→S 0x020a: a tutorial step or Help Panel article completed or dismissed (u8 Tutorial.dat row).
+    // Row 17 (AllTutorials, from "Skip All Tutorials" or Options → "Disable Tutorials") sets every tutorial completion
+    // flag (rows 0..18, including CompletedSkillGemTutorial checked by TutorialManager at 0x140d46d50) plus
+    // TutorialPanelHideArticlePopups (row 77, checked by the Help Panel at 0x140a901ec/0x140a910e3/0x140a92dca); every
+    // other row sets its own QuestFlagComplete.
+    public static async Task CompleteTutorial(string remote, NetworkStream stream, ConnectionCiphers ciphers, ClientState conn, byte row)
+    {
+        if (Quests.TutorialFlag(row) is not { } flag)
+        {
+            Console.WriteLine($"[gateway] {remote} <= 0x020a tutorial row {row}: no completion flag, ignored");
+            return;
+        }
+        IReadOnlyList<string> flags = flag == Quests.CompletedAllTutorials ? Quests.AllTutorialFlags : [flag];
+        Console.WriteLine($"[gateway] {remote} <= 0x020a tutorial row {row} -> {(flags.Count == 1 ? flag : $"{flag} ({flags.Count} flags)")}");
+        await SetQuestFlags(remote, stream, ciphers, conn, flags);
+    }
 
     // Ids of the invisible SunkenPassageBlockers on the server's walk estimate (blockers only: the client spawns them).
     public const uint PassageBlockerFirstId = 0xff000000;

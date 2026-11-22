@@ -15,14 +15,18 @@ public sealed class VendorsModule : IModule
     public void Load(IModuleContext module)
     {
         DivinationFeature.Load(module);
-        GameEvents.NpcTalk.Add(module.Manifest.Id, (conn,_,_) => { conn.Shop = null; return Task.FromResult(false); });
+        GameEvents.NpcTalk.Add(module.Manifest.Id, async (conn, id, npc) =>
+        {
+            conn.Shop = null;
+            return await BeginLillyGemIntroduction(conn, id, npc);
+        });
         GameEvents.Command(module.Manifest.Id, "vendor_refresh", "/vendor_refresh (refresh the open Kirac shop for its progression-based Gold cost)",
             (conn, args) => RefreshKirac(conn));
         GameEvents.MonsterKilled.Add(module.Manifest.Id, kill =>
         {
             var conn = ConnOf(kill.Player);
             if (kill.Monster.Rarity == GameServer.Core.Protocol.Instance.MonsterRarity.Unique
-                && MapDevice.OpenOf(CharacterName(conn)) is { } map && map.Area.Hash16 == conn.Layout.Hash)
+                && global::Game.MapRunOf(conn) is { Atlas: true } map && map.Owner.Equals(CharacterName(conn), StringComparison.OrdinalIgnoreCase))
                 KiracProgress.Complete(PersonalStashOf(conn),map.Area.Id,map.Area.Tier);
             return Task.CompletedTask;
         });
@@ -33,13 +37,15 @@ public sealed class VendorsModule : IModule
             SpawnedNpc? npc;
             lock (conn.Npcs) npc = conn.Npcs.GetValueOrDefault(conn.TalkingTo);
             if (npc is null) return false;
-            if (talk.Category == "BuyItems") await OpenNpcShop(remote, stream, ciphers, conn, conn.TalkingTo, npc);
+            if (talk.Category == "BuyItems" && Gambling.Gambles(npc.Npc.Id)) await OpenGamble(remote, stream, ciphers, conn, conn.TalkingTo, npc);
+            else if (talk.Category == "BuyItems") await OpenNpcShop(remote, stream, ciphers, conn, conn.TalkingTo, npc);
             else if (talk.Category == "SellItems") await OpenNpcSale(remote, stream, ciphers, conn, npc);
             else return false;
             return true;
         });
         GameEvents.NpcDialogueClosing.Add(module.Manifest.Id, async conn =>
         {
+            await FinishLillyGemIntroduction(conn);
             conn.Shop = null;
             var (remote, stream, ciphers) = conn.Wire;
             if (conn.Sale is not null) await CloseSale(remote, stream, ciphers, conn, accepted: false);
@@ -111,6 +117,12 @@ public sealed class VendorsModule : IModule
         {
             var (remote, stream, ciphers) = conn.Wire;
             await CtrlBuyFromShop(remote, stream, ciphers, conn, InstanceNpcs.ReadCtrlBuy(bytes));
+            return true;
+        });
+        GameEvents.Packet(InstanceNpcs.TakeAllRewardsId).Add(module.Manifest.Id, async (conn, bytes) =>
+        {
+            var (remote, stream, ciphers) = conn.Wire;
+            await ClaimAllNpcRewards(remote, stream, ciphers, conn);
             return true;
         });
     }

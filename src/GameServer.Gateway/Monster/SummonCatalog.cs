@@ -18,10 +18,12 @@ public sealed class SummonCatalog(string folder = "data")
         var definitions = new Definition[] {
             new("RaiseZombie", "Zombie", "Metadata/Monsters/RaisedZombies/RaisedZombieStandard", "base_number_of_zombies_allowed", "active_zombie_count", true, true),
             new("RaiseSpectre", "Spectre", "", "base_number_of_spectres_allowed", "active_spectre_count", true, true),
+            new("VaalSummonSkeletons", "VaalSkeleton", "Metadata/Monsters/RaisedSkeletons/RaisedSkeletonMelee1Army", "base_number_of_skeletons_allowed", "", Follows: false),
             new("SummonSkeletons", "Skeleton", "Metadata/Monsters/RaisedSkeletons/RaisedSkeletonStandard", "base_number_of_skeletons_allowed", "active_skeleton_count", Follows: false),
             new("SummonRagingSpirit", "RagingSpirit", "Metadata/Monsters/SummonedSkull/SummonedSkull", "base_number_of_raging_spirits_allowed", "active_raging_spirit_count", Follows: false, Targetable: false),
             new("SummonReaper", "Reaper", "Metadata/Monsters/SummonedReaper/SummonedReaper", "base_number_of_reapers_allowed", "active_reaper_count", true),
             new("SummonHolyRelic", "HolyRelic", "Metadata/Monsters/AnimatedItem/HolyLivingRelic", "base_number_of_relics_allowed", "number_of_active_relics", true, Targetable: false),
+            new("VaalAnimateWeapon", "VaalAnimatedWeapon", "Metadata/Monsters/AnimatedItem/AnimatedWeapon", "base_number_of_animated_weapons_allowed", "number_of_active_vaal_animated_weapons"),
             new("AnimateWeapon", "AnimatedWeapon", "Metadata/Monsters/AnimatedItem/AnimatedWeapon", "base_number_of_animated_weapons_allowed", "active_animated_weapon_count"),
             new("AnimateGuardian", "AnimatedGuardian", "Metadata/Monsters/AnimatedItem/AnimatedArmour", "", "active_animated_guardian_count", true),
             new("BlinkArrow", "Clone", "Metadata/Monsters/Clone/MarauderCloneImmobile", "base_number_of_mirror_arrow_clones_allowed", "", Follows: false),
@@ -64,9 +66,22 @@ public sealed class SummonedMinions
     public double HolyRegenerationUntil;
     public int HolyRegenerationPerMinute;
     public ushort HolyBuff;
+    public double FeedingFrenzyUntil;
+    public ushort FeedingFrenzyBuff;
+    public sealed record Prey(uint Id, SpawnedMonster Monster, ushort Source, double Until, ushort Buff);
+    public Prey? SignalledPrey;
     public readonly Queue<uint> Corpses = [];
+    public sealed record HitMark(SpawnedMonster Monster, ushort Source, int Effect,
+        GameServer.Core.Protocol.Instance.Item? Gem, double Until);
+    public readonly Dictionary<(uint Id, ushort Source), HitMark> HitMarks = [];
+    public sealed record HitSummon(uint Target, SpawnedMonster Monster, ushort Source, int Effect,
+        GameServer.Core.Protocol.Instance.Item? Gem, bool ConsumeCorpse, string Kind = "", string Supports = "");
+    public readonly List<HitSummon> HitSummons = [];
+    public readonly Dictionary<uint, GameServer.Core.Protocol.Instance.MinionOwnershipChange> PresentedOwnership = [];
     public Dictionary<byte, GameServer.Core.Protocol.Instance.Item> GuardianEquipment = [];
-    public sealed record Saved(string Effect, ushort Source, string Variety, double Life, Dictionary<byte, GameServer.Core.Protocol.Instance.Item>? Equipment = null, uint? Host = null, int? Socket = null);
+    public sealed record Saved(string Effect, ushort Source, string Variety, double Life,
+        Dictionary<byte, GameServer.Core.Protocol.Instance.Item>? Equipment = null,
+        GolemState.MinionResourceSnapshot? Resources = null, uint? Host = null, int? Socket = null);
 }
 
 public sealed partial class ClientState

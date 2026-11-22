@@ -1,4 +1,5 @@
 using System.Net.Sockets;
+using GameServer.Core.Diagnostics;
 using GameServer.Core.World;
 using System.Collections.Frozen;
 using GameServer.Core.Protocol.Instance;
@@ -16,6 +17,7 @@ public static partial class Game
     // refused (GemDisabled).
     public static IReadOnlyList<GrantedSkill> PlayerSkills(ClientState conn)
     {
+        lock (conn.Monsters) ReconcileBeastCompanionsLocked(conn);
         // Headhunter, Rage, Fortification and charge changes call this many times a second. A short cache keeps the
         // client's skill records at most a frame or two stale while preventing a full build inside the send gate per
         // change (2026-11-05: 180 builds in one fight, 0x0025 handlers at 100-200 ms).
@@ -41,6 +43,7 @@ public static partial class Game
             var player = FinalPlayerStatsFrom(conn, new(character)).ToList();
             var skills = new List<GrantedSkill>([.. PlayerDefaultSkills(conn, player, character),
                 .. GemSkills(conn, player, character, panelSources!), .. GameEvents.ExtraSkills(conn)]);
+            skills.AddRange(SentinelSourceSkills(conn, skills).ToArray());
             conn.PlayerSkillsCache = skills;
             conn.PlayerSkillsAt = now;
             PlayerSkillsInputs.AddOrUpdate(conn, new(inputs, skills));
@@ -163,8 +166,8 @@ public static partial class Game
     public static List<(uint, int)> WeaponStats(ClientState conn, SkillCatalog.Unarmed weapon, IReadOnlyDictionary<uint, int> stats)
     {
         var conversion = DamageStats.Conversion(stats, Stats, attack: true);
-        var mainHit = AttackHitConverted(weapon, stats, MeleeAttack(conn), conversion);
         var accuracy = OrdinaryAccuracy(conn, stats, weapon.LocalSources);
+        var mainHit = AttackHitConverted(weapon, stats, MeleeAttack(conn), conversion, accuracy);
         double damageFactor = CriticalStrikePolicy.DamageFactor(CriticalProhibitedBy(stats, attack: true, own: null)
             ? 0 : conn.Pools.AttackCriticalStrikeChance, AttackCriticalMultiplier(conn, stats), CriticalExtraRollsFor(conn, stats),
             accuracy.Chance(Monsters.BaseEvasion(conn.Pools.Level) ?? 0, false, false));
@@ -172,7 +175,7 @@ public static partial class Game
         AddHand(mainHit, "main_hand");
         if (OffhandWeaponFor(conn) is { } off)
         {
-            var offHit = AttackHitConverted(off, stats, MeleeAttack(conn), conversion);
+            var offHit = AttackHitConverted(off, stats, MeleeAttack(conn), conversion, new(WeaponAccuracyFor(conn, off, stats)));
             list.AddRange(off.OffStats(stats, offHit));
             AddHand(offHit, "off_hand");
             // The hands alternate: the panel's per-use, per-second and attacks-per-second rows average both, each hand
@@ -252,51 +255,86 @@ public static partial class Game
         EnsureConditionalItemPools(conn);
         EnsureAntiquarianPools(conn);
         EnsureOwnAuraPools(conn);
-        Dictionary<uint, int> rawOverrides;
-        lock (conn.Monsters) rawOverrides = new(conn.PlayerStats);
-        var stats = new Dictionary<uint, int>(rawOverrides);
-        // Values and membership describe the same snapshot. A new command must not add a replacement key
-        // after values were copied and fault a background recovery/condition-refresh task.
-        var devSet = rawOverrides.Keys.ToHashSet();
-        foreach (var (k, v) in BaseStats(conn)) stats.TryAdd(k, v);
-        EnsureFortificationPools(conn);
-        // The overcapped lightning resistance's increased crit (PoolsFor derived it once into Pools): the spell
-        // consumers read the raw increased stats here (SpellCriticalStrike), while the attack and panel chances
-        // already fold the same value into the pools. Additive with whatever won above, as a derived stat source.
-        if (conn.Pools.LightningOvercapCritPct is int overCrit and not 0
-            && Stats.Key("critical_strike_chance_+%") is uint critInc)
-            stats[critInc] = (int)Math.Clamp((long)stats.GetValueOrDefault(critInc) + overCrit, int.MinValue, int.MaxValue);
-        // The passives' conditional attack speed is already one final value in Pools; /set_stat's raw attack-speed stats
-        // stay additive. main_hand_attack_speed_+% is the total the client swings with, so Unarmed reads only it.
-        int devAttackSpeed = 0;
-        foreach (uint key in StatKeys.AttackSpeedInputs)
-            devAttackSpeed += rawOverrides.GetValueOrDefault(key);
-        stats[StatKeys.MainHandAttackSpeedPct] = conn.Pools.AttackSpeedPct + devAttackSpeed
-            + SoulEaterAttackSpeed(conn, stats) + LeechingAttackSpeed(conn, stats);
-        // The utility flasks' plain stats (UtilityFlasks.RawStats: maximum resistances, crit, damage, cast speed), with
-        // Mageblood's permanent flasks deduplicated against the running ones, plus the flask grounds.
-        int FlaskGet(string name) => Stats.Key(name) is uint k ? stats.GetValueOrDefault(k) : 0;
-        UtilityFlasks.AddRawStats(stats, UtilityStats(conn, FlaskGet)
-            .Concat(conn.FlaskGrounds.PlayerStats(FlaskGet("consecrated_ground_effect_+%"))), Stats);
-        WithVaalPrevention(conn, stats);
-        AddSpiritLeadershipStats(conn, stats);
-        AddTotemAuraStats(conn, stats);
-        WithRage(conn, stats);
-        WithBlind(conn, stats);
-        WithUsingFlask(conn, stats);
-        WithSoulEater(conn, stats);
-        // The character panel's sums of base forms (PanelStats); a stat /set_stat set keeps its value.
-        ActorScale.Project(stats, rawOverrides, CosmeticScaleSources(conn));
+        static Dictionary<uint, int> RawOverrides(ClientState connection)
+        {
+            lock (connection.Monsters) return new(connection.PlayerStats);
+        }
+        (Dictionary<uint, int> Stats, Dictionary<uint, int> Raw, HashSet<uint> DevSet) StatHead()
+        {
+            var rawOverrides = RawOverrides(conn);
+            var built = new Dictionary<uint, int>(rawOverrides);
+            // Values and membership describe the same snapshot. A new command must not add a replacement key
+            // after values were copied and fault a background recovery/condition-refresh task.
+            var devSet = rawOverrides.Keys.ToHashSet();
+            foreach (var (k, v) in BaseStats(conn)) built.TryAdd(k, v);
+            EnsureFortificationPools(conn);
+            // The overcapped lightning resistance's increased crit (PoolsFor derived it once into Pools): the spell
+            // consumers read the raw increased stats here (SpellCriticalStrike), while the attack and panel chances
+            // already fold the same value into the pools. Additive with whatever won above, as a derived stat source.
+            if (conn.Pools.LightningOvercapCritPct is int overCrit and not 0
+                && Stats.Key("critical_strike_chance_+%") is uint critInc)
+                built[critInc] = (int)Math.Clamp((long)built.GetValueOrDefault(critInc) + overCrit, int.MinValue, int.MaxValue);
+            // The passives' conditional attack speed is already one final value in Pools; /set_stat's raw attack-speed stats
+            // stay additive. main_hand_attack_speed_+% is the total the client swings with, so Unarmed reads only it.
+            int devAttackSpeed = 0;
+            foreach (uint key in StatKeys.AttackSpeedInputs)
+                devAttackSpeed += rawOverrides.GetValueOrDefault(key);
+            built[StatKeys.MainHandAttackSpeedPct] = conn.Pools.AttackSpeedPct + devAttackSpeed
+                + SoulEaterAttackSpeed(conn, built) + LeechingAttackSpeed(conn, built);
+            // The utility flasks' plain stats (UtilityFlasks.RawStats: maximum resistances, crit, damage, cast speed), with
+            // Mageblood's permanent flasks deduplicated against the running ones, plus the flask grounds.
+            int FlaskGet(string name) => Stats.Key(name) is uint k ? built.GetValueOrDefault(k) : 0;
+            AddItemUtilityFlaskRawStats(built, UtilityStats(conn, FlaskGet)
+                .Concat(conn.FlaskGrounds.PlayerStats(FlaskGet("consecrated_ground_effect_+%"))), Stats);
+            AddSelfVulnerabilityStats(conn, built);
+            if (Stats.Key("currently_has_onslaught") is uint onslaughtFlag)
+                built[onslaughtFlag] = HasOnslaught(conn) ? 1 : 0;
+            WithVaalPrevention(conn, built);
+            WithVaalAura(conn, built);
+            WithTemporaryAuraStats(conn, built);
+            AddSpiritLeadershipStats(conn, built);
+            AddTotemAuraStats(conn, built);
+            WithRage(conn, built);
+            WithBlind(conn, built);
+            WithUsingFlask(conn, built);
+            WithSoulEater(conn, built);
+            MaximumPoolItemSources.Apply(built, Stats, conn.Pools.Life, conn.Pools.Mana, devSet);
+            // The character panel's sums of base forms (PanelStats); a stat /set_stat set keeps its value.
+            ActorScale.Project(built, rawOverrides, CosmeticScaleSources(conn));
+            return (built, rawOverrides, devSet);
+        }
+
+        var statHead = StatHead();
+        var stats = statHead.Stats;
+        var rawOverrides = statHead.Raw;
+        var devSet = statHead.DevSet;
         int Get(string name) => Stats.Key(name) is uint k ? stats.GetValueOrDefault(k) : 0;
+        bool reconciled;
+        lock (conn.Monsters) reconciled = conn.IncomingAilments.Reconcile(Get);
+        if (reconciled)
+        {
+            // A conditional source can invalidate a live stack (poison immunity, for example). Rebuild the pools and
+            // the whole head in this same ordinary snapshot so stack-derived resistance, movement and regeneration
+            // never survive alongside the reconciled ailment state.
+            EnsureConditionalItemPools(conn);
+            statHead = StatHead();
+            stats = statHead.Stats;
+            rawOverrides = statHead.Raw;
+            devSet = statHead.DevSet;
+        }
         // Devout of Garukhan: the while-moving evasion rating, and the while-moving regeneration in the recovery below.
         double statsAt = conn.Clock.Elapsed.TotalSeconds;
         bool moving = conn.Walk.Moving(statsAt);
         var recovery = PanelStats.WhileMoving(Get, moving);
         if (Stats.Key("evasion_rating") is uint evasionKey && !devSet.Contains(evasionKey)) stats[evasionKey] = PlayerEvasion(conn, statsAt);
         ConfigureFortificationRecovery(conn, conn.Pools.Life, Get);
-        ConfigureLeech(conn, Get, rawOverrides, CriticalOnLowLife(conn, stats));
+        bool lowLife = CriticalOnLowLife(conn, stats);
+        ConfigureLeech(conn, Get, rawOverrides, lowLife);
         ConfigureKillOnslaught(conn, Get);
         WithLeechConditions(conn, stats);
+        // The low-life flag the damage pipeline reads (Pain Attunement's "30% more Spell Damage when on Low Life"), kept
+        // here with the other live state flags so it cannot go stale with the cached stat head.
+        if (Stats.Key("on_low_life") is uint lowLifeKey && !devSet.Contains(lowLifeKey)) stats[lowLifeKey] = lowLife ? 1 : 0;
         // Capture the unmodified recovery baseline from this same snapshot, before the temporary contribution.
         // The resource writer integrates Fortification separately across exact expiry boundaries.
         baselineLifePerSecond = PanelStats.LifePerMinute(recovery, conn.Pools.Life) / 60;
@@ -384,16 +422,67 @@ public static partial class Game
 
     // Conversion for one hit: the player's stats plus the skill's own stats (base/skill conversion). Player stats win on
     // a key collision; the normal case is that the skill adds stats the player does not have.
-    public static DamagePacket AttackHit(SkillCatalog.Unarmed weapon, IReadOnlyDictionary<uint, int> stats, bool melee) =>
-        AttackHitConverted(weapon, stats, melee, null);
+    public static DamagePacket AttackHit(SkillCatalog.Unarmed weapon, IReadOnlyDictionary<uint, int> stats, bool melee,
+        AttackAccuracyProfile accuracy) => AttackHitConverted(weapon, stats, melee, null, accuracy);
+
+    /// <summary>Elemental Overload's skill-icon diamond: the client draws it from the <c>elemental_overload</c> buff
+    /// bound to the skill (AddBuff bit3, <c>activeSkill</c>). The buff is Invisible — no buff-bar icon — but its presence
+    /// drives the indicator below the skill's icon (poewiki). Sent on the skill's critical strike and refreshed for the
+    /// eight-second window; the player tick removes it when the window ends. One instance, bound to the skill that last
+    /// crit.</summary>
+    public const ushort ElementalOverloadBuffRow = 606;   // BuffDefinitions.elemental_overload
+
+    public static bool HasElementalOverload(IReadOnlyDictionary<uint, int> stats) =>
+        Stats.Key("keystone_elemental_overload") is uint keystone && stats.GetValueOrDefault(keystone) != 0;
+
+    /// <summary>A landed hit of this skill: a critical strike with the keystone opens the skill's window and returns the
+    /// indicator packet. Everything else returns null before any lookup, as this runs on every hit.</summary>
+    public static byte[]? ElementalOverloadCritLocked(ClientState conn, ushort skillId, string? effect,
+        IReadOnlyDictionary<uint, int> player, bool critical)
+    {
+        if (!critical || !HasElementalOverload(player)) return null;
+        conn.RecentEvents.RecordSkillCrit(effect ?? SkillEffectId(conn, skillId) ?? "", conn.Clock.Elapsed.TotalSeconds, true);
+        if (SkillsFor(conn).ActionHash(SupportedSkill(conn, skillId).Effect) is not ushort action) return null;
+        ushort buff = conn.ElementalOverloadBuff;
+        if (buff == 0) buff = conn.ElementalOverloadBuff = conn.NextBuff++;
+        conn.ElementalOverloadBuffUntil = conn.Clock.Elapsed.TotalSeconds + RecentEvents.EightSecondWindow;
+        return InstanceEntities.AddBuff(PlayerId, buff, ElementalOverloadBuffRow, PlayerId, skillId,
+            u68: BitConverter.SingleToUInt32Bits((float)RecentEvents.EightSecondWindow), activeSkill: (skillId, action));
+    }
+
+    /// <summary>Elemental Overload's per-skill window on a damage snapshot: while the keystone is allocated and this
+    /// skill dealt a critical strike in the past eight seconds, its hits and ailments deal 40% more Elemental Damage
+    /// (the client's carrier stat, <c>keystone_elemental_overload_damage_+%_final</c>). The window is per skill, not per
+    /// character (poewiki); PoB models it as a global flag because it cannot track per-skill crits. The activating
+    /// critical strike does not benefit — its damage is built before the crit is recorded.</summary>
+    public static IReadOnlyDictionary<uint, int> WithElementalOverload(ClientState conn, ushort skillId,
+        IReadOnlyDictionary<uint, int> stats)
+    {
+        if (!HasElementalOverload(stats)) return stats;
+        var result = new Dictionary<uint, int>(stats);
+        return AddElementalOverload(conn, SkillEffectId(conn, skillId), result) ? result : stats;
+    }
+
+    /// <summary>Adds the window's 40% more to <paramref name="stats"/> when the keystone is in them and the skill's
+    /// window is open; true when it did.</summary>
+    public static bool AddElementalOverload(ClientState conn, string? effect, Dictionary<uint, int> stats)
+    {
+        if (!HasElementalOverload(stats) || effect is not { Length: > 0 }
+            || Stats.Key("keystone_elemental_overload_damage_+%_final") is not uint bonus
+            || !conn.RecentEvents.SkillCritRecently(effect, conn.Clock.Elapsed.TotalSeconds)) return false;
+        stats[bonus] = 40;
+        return true;
+    }
 
     // Resolve conversion history and modifiers from raw local/added damage, then apply Rage once.
     public static DamagePacket AttackHitConverted(SkillCatalog.Unarmed weapon, IReadOnlyDictionary<uint, int> stats,
-        bool melee, GameServer.Core.World.DamageConversion? conversion)
+        bool melee, GameServer.Core.World.DamageConversion? conversion, AttackAccuracyProfile accuracy, long additionalIncreased = 0)
     {
-        int Get(string name) => RageStat(stats, name);
-        var hit = PlayerHitDamage.Resolve(SupportedAttackDamage.Raw(weapon, Get), Get,
-            conversion ?? new(), spell: false, melee: melee, projectile: !melee, wieldingBow: weapon.Bow, wieldingWand: weapon.WieldingWand);
+        var Get = WeaponAttributeDamage.Read(WeaponAttributeDamage.Armed(weapon), name => RageStat(stats, name));
+        var hit = PlayerHitDamage.Resolve(SupportedAttackDamage.Raw(weapon, Get, accuracy), SupportedAttackDamage.HitModifiers(weapon, Get),
+            conversion ?? new(), spell: false, melee: melee, projectile: !melee, wieldingBow: weapon.Bow, wieldingWand: weapon.WieldingWand,
+            additionalIncreased: additionalIncreased + SupportedAttackDamage.WeaponIncrease(weapon, Get),
+            additional: WeaponTypeDamage.Of(weapon, Get));
         return MaximumAttackDamage.Apply(RageStats.ApplyAttack(hit, Get), Get).Scale(GamblerFor(stats).DamageFactor);
     }
 
@@ -420,6 +509,12 @@ public static partial class Game
         List<ushort> nodes;
         lock (conn.Monsters) nodes = [.. conn.Passives];
         var extra = new Dictionary<uint, int>(CharacterStatSources(conn, nodes).Stats);
+        IReadOnlyList<(uint Key, int Value)> siphoning;
+        lock (conn.Monsters) siphoning = SiphoningRawStatsLocked(conn, extra);
+        foreach (var (key, value) in siphoning)
+            extra[key] = ActorScale.Saturate((long)extra.GetValueOrDefault(key) + value);
+        if (Stats.Key("base_movement_velocity_+%") is uint cryMovement)
+            extra[cryMovement] = ActorScale.Saturate((long)extra.GetValueOrDefault(cryMovement) + IntimidatingCryMovement(conn));
         AddGolemStats(conn, extra);
         AddSelfOfferingStats(conn, extra);
         int RawDefault(string name) => Stats.Key(name) is uint key ? extra.GetValueOrDefault(key) : 0;
@@ -440,6 +535,16 @@ public static partial class Game
                      heraldEffectPct).Concat(MinionAuraStats(conn, auras)))
             extra[k] = ActorScale.Saturate((long)extra.GetValueOrDefault(k) + v);
         foreach (var (k, v) in AuraCatalog.WhileAffectedPenetration(auras, extra, Stats).ToList())
+            extra[k] = ActorScale.Saturate((long)extra.GetValueOrDefault(k) + v);
+        IReadOnlyList<(uint Key, int Value)> catPhase;
+        lock (conn.Monsters)
+            catPhase = CatAspectRawStatsLocked(conn, conn.Pools.AuraEffectPct,
+                name => Stats.Key(name) is uint key
+                    ? conn.PlayerStats.TryGetValue(key, out int replacement) ? replacement : extra.GetValueOrDefault(key)
+                    : 0);
+        foreach (var (k, v) in catPhase)
+            extra[k] = ActorScale.Saturate((long)extra.GetValueOrDefault(k) + v);
+        foreach (var (k, v) in AvianRawStatsLocked(conn, extra).Concat(CrabRawStatsLocked(conn, extra)))
             extra[k] = ActorScale.Saturate((long)extra.GetValueOrDefault(k) + v);
         // The subscribers' stats (GameEvents.Stats), added like /god's: the pools (life, mana) are not rebuilt from them.
         if (GameEvents.Stats.Any)
@@ -540,9 +645,9 @@ public static partial class Game
         {
             var supported = SupportedSkill(conn, id);
             int level = supported.Level;
-            var own = supported.Stats;
+            var own = WithBlessingCost(conn, supported);
             UnleashSeals(conn, id, supported, ProjectileWorldTime(conn));
-            var stats = MergeSkillStats(playerStats, own);
+            var stats = MergeSkillStats(playerStats, own, SkillsFor(conn).IsChannelled(effect), SkillCostMore(conn, own));
             // A shield attack swings the shield in the off hand, which OffStats leaves out (not a weapon): the client then
             // read off_hand_total_base_weapon_attack_duration_ms 0, and Shield Charge's end-of-charge attack never finished
             // (Frida 2026-11-01, 11-skills.md "Shield Charge"). Its base time is the gem's own AttackTime.
@@ -563,14 +668,23 @@ public static partial class Game
                     stats[group] = cooldown.SharedGroup ?? 36;
                 if (Stats.Key("virtual_total_cooldown_count") is uint countKey) stats[countKey] = cooldown.Uses;
             }
+            int additionalAttackMs = SkillsFor(conn).IsAttack(effect) ? SkillAttackTiming.AdditionalMilliseconds(stats) : 0;
             SkillAttackTiming.Apply(SkillsFor(conn), effect, level, stats);
+            // Spark's slot 0x310 selects its tornado art and repeat policy from this final stat. The Twister stat
+            // set does not contain it; without the projection the native triggered action creates ordinary Spark.
+            if (SkillsFor(conn).EffectId(effect) == TwisterEffect && Stats.Key("skill_behaviour_variation") is uint tornadoMode)
+                stats[tornadoMode] = 4;
+            // The network skill record does not run the client's GrantedEffects.SkillID calculator. LeapSlam reads
+            // this value for Groundbreaking's shorter range and its unskipped startup (0x1412fafd0 / 0x1419fda80).
+            if (IsLeapSlam(conn, effect))
+                stats[StatKeys.SkillBehaviourVariation] = SkillsFor(conn).BehaviourVariation(effect);
             // The client reads the final duration, not its base: its own Spark sparks live skill_effect_duration ms
             // (0x141b3860a) and without it died on their first tick, so none was drawn.
             if (Stats.Key("base_skill_effect_duration") is uint baseDurationKey && own.GetValueOrDefault(baseDurationKey) > 0
                 && Stats.Key("skill_effect_duration") is uint durationKey)
                 stats[durationKey] = (int)Math.Round(1000 * SkillDurationModifiers.Seconds(own[baseDurationKey],
                     name => Stats.Key(name) is uint k ? playerStats.GetValueOrDefault(k) : 0,
-                    name => Stats.Key(name) is uint k ? own.GetValueOrDefault(k) : 0));
+                    name => Stats.Key(name) is uint k ? own.GetValueOrDefault(k) : 0, DurationKinds(conn, effect)));
             // Devout of Lunaris: the client aims a self-targeted Nova at the cursor only on
             // virtual_self_targeted_skills_target_location_instead, which its calculator (FUN_14289d210) derives from these
             // three stats; network stats run no calculators (04 §4.1a), so without it the Nova stayed on the caster (live).
@@ -610,9 +724,12 @@ public static partial class Game
                 stats[artKey] = art;
             // The native spell action divides virtual BASE time by cast speed itself. Keep the catalog base
             // intact; only the panel's final casts-per-second stat is adjusted here.
-            int supportCastSpeed = Stats.Key("base_cast_speed_+%") is uint cs ? own.GetValueOrDefault(cs) : 0;
+            int supportCastSpeed = (Stats.Key("base_cast_speed_+%") is uint cs ? own.GetValueOrDefault(cs) : 0)
+                + BrandCastSpeedBonusPct(conn, effect, playerStats, own);
             int castSpeedTotal = FinalCastSpeedPct(conn, stats, CastSpeedPct(stats) + supportCastSpeed);
-            if (SpellCastTiming.ForSkill(SkillsFor(conn), effect, castSpeedTotal) is { } spellTiming)
+            var supportedTiming = GolemStat(own, "base_spell_cast_time_ms_override") is int castBasis and > 0
+                ? SpellCastTiming.Calculate(castBasis, castSpeedTotal) : SpellCastTiming.ForSkill(SkillsFor(conn), effect, castSpeedTotal);
+            if (supportedTiming is { } spellTiming)
             {
                 spellTiming.ApplyTo(stats, Stats);
                 // The native action divides by this skill's cast_speed_+% (0x1419e9f10): the total the server wait uses.
@@ -632,6 +749,9 @@ public static partial class Game
             // The client's spell action repeats the cast this many times (SpellRepeats); the server repeats its hits as many.
             if (SpellRepeats(conn, effect, Get) is > 0 and int repeats && Stats.Key("spell_repeat_count") is uint repeatKey)
                 stats[repeatKey] = repeats;
+            // Network stats run no calculators. The native melee action reads this final count (0x141b71600).
+            if (SkillsFor(conn).IsAttack(effect) && Stats.Key("attack_repeat_count") is uint attackRepeatKey)
+                stats[attackRepeatKey] = MeleeAttackRepeats(conn, id);
             // Cyclone's client effect reads the final radius, not the increased-area input. Match AreaSkillHit.
             if (SkillArea.IsCyclone(SkillsFor(conn).EffectId(effect)))
             {
@@ -673,7 +793,7 @@ public static partial class Game
             // (0x1414f44b0, 0x1414f50e0), and at 0 the hammers were drawn at scale 0, never seen (live 2026-11-09).
             if (Get("active_skill_base_secondary_area_of_effect_radius") > 0
                 && Stats.Key("active_skill_secondary_area_of_effect_radius") is uint secondaryRadius)
-                stats[secondaryRadius] = SkillSecondaryRadius(conn, own, SkillsFor(conn).IsSpell(effect));
+                stats[secondaryRadius] = SkillSecondaryRadius(conn, own, SkillsFor(conn).IsSpell(effect), effect);
             // Hammerfalls' controller times its waves by the skill's combined_main_hand_attack_speed_+% (0x141b1a270); with
             // none sent its waves kept 0.7 s whatever the attack speed (live 2026-11-11). The server's waves read the same.
             if (Get("holy_sweep_hammerfall_rate_ms") > 0 && Stats.Key("combined_main_hand_attack_speed_+%") is uint combinedSpeed)
@@ -681,7 +801,6 @@ public static partial class Game
             // A trap or herald that deals secondary damage (Bear Trap carries the Spell type but no spell base damage,
             // Herald of Ice's shatter): its own secondary rows, before the attack/spell hit rows.
             if (!SkillsFor(conn).IsAttack(effect) && Get("display_skill_deals_secondary_damage") != 0
-                && !SkillHitPlan.ForSkill(SkillsFor(conn), effect, supported.Level, supported.Quality).CanHit
                 && SkillsFor(conn).SecondaryHitDamage(effect, supported.Level, supported.Quality) is { IsZero: false } secondaryBase)
             {
                 foreach (var (stat, value) in SecondaryPanelRows(conn, Get, playerStats, supported, secondaryBase))
@@ -701,6 +820,10 @@ public static partial class Game
                 SupportedHitInputs? offInputs = null;
                 if (inputs is not null && bloodMore != 1) inputs = inputs with { Raw = inputs.Raw.Scale(bloodMore) };
                 var supportedHit = inputs is null ? GameServer.Core.World.DamagePacket.Empty : SupportedHitFrom(inputs, suppress: true);
+                // The skill's per-hand more multipliers, as its hits take them (SupportedSwingHit).
+                var (mainHandMore, dualWieldMore) = SkillsFor(conn).IsAttack(effect) && shieldWeapon is null
+                    ? HandDamageMore(conn, own) : (1, 1);
+                if (mainHandMore * dualWieldMore != 1) supportedHit = supportedHit.Scale(mainHandMore * dualWieldMore);
                 double seconds = SkillsFor(conn).IsAttack(effect)
                     ? shieldWeapon is null ? SupportedAttackSeconds(conn, id) : SupportedOffHandAttackSeconds(conn, id, shieldWeapon)
                     : Math.Max(.001, (CastMs(conn, effect, id) ?? 0) / 1000.0);
@@ -720,7 +843,10 @@ public static partial class Game
                     if (Stats.Key(key) is uint statKey) stats[statKey] = value;
                 if (SkillsFor(conn).IsAttack(effect))
                 {
-                    stats[StatKeys.MainHandAttackSpeedPct] = (int)Math.Round(((shieldWeapon ?? WeaponFor(conn)).AttackMs / (seconds * 1000) - 1) * 100);
+                    // Additional base time belongs in the duration row, not in an equivalent attack-speed penalty.
+                    int attackBaseMs = (shieldWeapon ?? WeaponFor(conn)).AttackMs;
+                    if (additionalAttackMs != 0) attackBaseMs = SkillAttackTiming.BaseMilliseconds(attackBaseMs, additionalAttackMs);
+                    stats[StatKeys.MainHandAttackSpeedPct] = (int)Math.Round((attackBaseMs / (seconds * 1000) - 1) * 100);
                     stats[StatKeys.HundredTimesAttacksPerSecond] = (int)Math.Round(100 / seconds);
                     foreach (var (field, value) in new[]
                     {
@@ -730,18 +856,30 @@ public static partial class Game
                     })
                         if (Stats.Key(field) is uint key)
                             stats[key] = panelSources.Overrides.Contains(key) ? panelSources.Raw.GetValueOrDefault(key) : value;
-                    // A dual-wielded attack gem swings the off hand too: its own rows, with the same supports, and the
-                    // per-use / per-second / attacks-per-second rows average both hands.
-                    if (OffHandPanelStats(conn, playerStats, panelSources.MainHand, panelSources.OffHand,
+                    // A dual-wielded attack gem whose weapon restriction the off hand fits swings it too: its own rows,
+                    // with the same supports, and the per-use / per-second / attacks-per-second rows combine both hands
+                    // (alternating, or both at once for skill_double_hits_when_dual_wielding: AttackHands).
+                    var panelHands = shieldWeapon is null ? PanelHands(conn, id) : AttackHand.Main;
+                    if (panelHands != AttackHand.Main && OffHandPanelStats(conn, playerStats, panelSources.MainHand, panelSources.OffHand,
                             stats.GetValueOrDefault(StatKeys.MainHandAttackSpeedPct), own, effect) is { } offHand
                         && OffhandWeaponFor(conn) is { } offWeapon)
                     {
                         offInputs = SupportedHitInputsFor(conn, id, weapon: offWeapon);
                         var offHit = offInputs is null ? GameServer.Core.World.DamagePacket.Empty : SupportedHitFrom(offInputs, suppress: true);
+                        if (dualWieldMore != 1) offHit = offHit.Scale(dualWieldMore);
                         var offRows = offHand.ToDictionary(r => r.Stat, r => r.Value);
+                        double offSeconds = SupportedOffHandAttackSeconds(conn, id, offWeapon);
+                        if (additionalAttackMs != 0)
+                        {
+                            int offBaseMs = SkillAttackTiming.BaseMilliseconds(offWeapon.AttackMs, additionalAttackMs);
+                            int offSpeed = (int)Math.Round((offBaseMs / (offSeconds * 1000) - 1) * 100);
+                            offHand[offHand.FindIndex(row => row.Stat == "off_hand_attack_speed_+%")] = ("off_hand_attack_speed_+%", offSpeed);
+                        }
                         var (perUse, perSecond, attacksPerSecond) = DualWieldPanel.Average(supportedHit, seconds, offHit,
-                            SupportedOffHandAttackSeconds(conn, id, offWeapon), damageFactor,
-                            OffHandDamageFactor(conn, characterInputs, n => offRows.GetValueOrDefault(n), own));
+                            offSeconds, damageFactor,
+                            OffHandDamageFactor(conn, characterInputs, n => offRows.GetValueOrDefault(n), own),
+                            both: panelHands == AttackHand.Both,
+                            bothSeconds: panelHands == AttackHand.Both ? SupportedAttackSeconds(conn, id, AttackHand.Both) : null);
                         foreach (var (field, value) in offHand.Concat(OffHandDamageRows(offHit)))
                             if (Stats.Key(field) is uint key)
                                 stats[key] = panelSources.Overrides.Contains(key) ? panelSources.Raw.GetValueOrDefault(key) : value;
@@ -749,6 +887,9 @@ public static partial class Game
                         stats[StatKeys.HundredTimesDamagePerSecond] = perSecond;
                         stats[StatKeys.HundredTimesAttacksPerSecond] = attacksPerSecond;
                     }
+                    // A skill only the main hand swings draws no Off Hand rows, whatever the character's default attack has.
+                    else if (panelHands == AttackHand.Main && Stats.Key("skill_uses_off_hand") is uint usesOffHand
+                        && !panelSources.Overrides.Contains(usesOffHand)) stats[usesOffHand] = 0;
                 }
                 if (Stats.Key(SkillsFor(conn).IsAttack(effect) ? "main_hand_critical_strike_chance" : "spell_critical_strike_chance") is uint ck)
                     stats[ck] = criticalChance;
@@ -792,9 +933,10 @@ public static partial class Game
             // runtime radius calculations so an already-derived selected AoE alias cannot count its base twice.
             int RawPanel(string stat) => Stats.Key(stat) is uint key ? panelSources.Raw.GetValueOrDefault(key) : 0;
             int OwnPanel(string stat) => Stats.Key(stat) is uint key ? own.GetValueOrDefault(key) : 0;
+            bool projectileAttack = SkillsFor(conn).IsAttack(effect) && ResolveProjectilePanelParameters(effect) is not null;
             foreach (var (stat, value) in PanelStats.Selected(RawPanel, OwnPanel, panelSources.PlayerLevel,
                 panelSources.MainHand.GetValueOrDefault, panelSources.OffHand.GetValueOrDefault,
-                panelSources.MainArmed, panelSources.OffArmed))
+                panelSources.MainArmed, panelSources.OffArmed, projectileAttack, projectileAttack && panelSources.OffArmed))
                 if (Stats.Key(stat) is uint key)
                     stats[key] = panelSources.Overrides.Contains(key) ? panelSources.Raw.GetValueOrDefault(key) : value;
             if (Stats.Key(VaalSoulCost.Aura) is uint aura)
@@ -808,14 +950,53 @@ public static partial class Game
             // Network stat snapshots do not run the client's stat calculators.
             void Publish(string stat, int value) { if (Stats.Key(stat) is uint key) stats[key] = value; }
             // A cost of a share of maximum mana over time (Bladefall of Trarthus): its final, virtual per-minute amount.
+            bool paysLife = Lifetap.ConvertsCostToLife(own, playerStats);
             if (Get("base_mana_cost_%_per_minute") is int costPct and > 0)
-                Publish("mana_cost_per_minute", BladefallVolleys.ManaPerMinute(costPct, conn.Pools.Mana));
+                Publish("mana_cost_per_minute", BladefallVolleys.ManaPerMinute(costPct, paysLife ? conn.Pools.Life : conn.Pools.Mana));
+            // Network skill stats skip the client's cost-conversion calculators (0x141eedb80 reads mana_cost and
+            // life_cost directly). Publish the converted Life cost on the wire so the client spends Life instead of
+            // Mana, while leaving SupportedSkill/SupportedStats unchanged for server cost accounting.
+            if (paysLife)
+            {
+                Publish("skill_cost_life_instead_of_mana", 1);
+                int manaCost = Get("mana_cost");
+                if (manaCost > 0)
+                {
+                    Publish("life_cost", (int)Math.Min(int.MaxValue, (long)Math.Max(0, Get("life_cost")) + manaCost));
+                    Publish("mana_cost", 0);
+                }
+                int manaPerMinute = Get("mana_cost_per_minute");
+                if (manaPerMinute > 0)
+                {
+                    Publish("life_cost_per_minute", (int)Math.Min(int.MaxValue, (long)Math.Max(0, Get("life_cost_per_minute")) + manaPerMinute));
+                    Publish("mana_cost_per_minute", 0);
+                }
+            }
             // Bladefall of Trarthus' volley interval: 0 hung the client on its first use (#584).
             if (Get("bladefall_base_volley_frequency_ms") is int volleyMs and > 0)
                 Publish("bladefall_volley_frequency_ms", BladefallVolleys.FrequencyMs(volleyMs,
                     Get("bladefall_volley_frequency_+%_per_100_maximum_mana"), conn.Pools.Mana));
             if (SummonData.Find(SkillsFor(conn).EffectId(effect)) is { LimitStat.Length: > 0 } summon)
                 Publish(summon.LimitStat.Replace("base_", "", StringComparison.Ordinal), SummonLimit(conn, summon, supported));
+            if (SkillsFor(conn).EffectId(effect) is "DominatingBlow" or "DominatingBlowAltX")
+                foreach (var rarity in new[] { MonsterRarity.Normal, MonsterRarity.Magic, MonsterRarity.Rare })
+                    if (HitSummonDefinition(SkillsFor(conn).EffectId(effect), rarity) is { } sentinel)
+                        Publish(sentinel.LimitStat.Replace("base_", "", StringComparison.Ordinal), SummonLimit(conn, sentinel, supported));
+            if (SkillsFor(conn).EffectId(effect) is "Absolution" or "AbsolutionAltX" or "VaalAbsolution"
+                or "DominatingBlow" or "DominatingBlowAltX" or "VaalDomination")
+            {
+                Publish("skill_behaviour_variation", SkillsFor(conn).BehaviourVariation(effect));
+                bool absolution = SkillsFor(conn).EffectId(effect)!.Contains("Absolution", StringComparison.Ordinal);
+                string family = absolution ? "absolution_sentinels" : "dominated_monsters";
+                string display = absolution ? "display_max_upgraded_sentinels_of_absolution" : "display_max_upgraded_sentinels_of_dominance";
+                int basis = GolemStat(own, "base_max_number_of_vaal_" + family);
+                if (basis == 0) basis = GolemStat(own, display);
+                Publish("max_number_of_vaal_" + family, Math.Clamp(basis
+                    + GolemStat(playerStats, "base_max_number_of_vaal_" + family)
+                    + GolemStat(playerStats, "max_number_of_vaal_" + family), 0, 200));
+                foreach (string count in new[] { "number_of_active_absolution_sentinels", "number_of_active_vaal_absolution_sentinels",
+                    "number_of_dominated_monsters", "number_of_dominated_vaal_monsters" }) Publish(count, GolemStat(playerStats, count));
+            }
             if (GolemData.Find(SkillsFor(conn).EffectId(effect)) is { IsGolem: true })
                 Publish("number_of_golems_allowed", GolemCatalog.Limit(OwnPanel("base_number_of_golems_allowed"),
                     n => GolemStat(playerStats, n)));
@@ -828,8 +1009,43 @@ public static partial class Game
                 Publish(placed.Mine ? "skill_is_mined" : "skill_is_trapped", 1);
                 Publish(placed.Mine ? "number_of_mines_to_place" : "number_of_traps_to_throw",
                     PlacedSkillCount(conn, supported, placed.Mine));
-                Publish("active_skill_base_area_of_effect_radius", SkillArea.BaseRadius(SkillsFor(conn).EffectId(effect), Get));
-                Publish("active_skill_area_of_effect_radius", (int)SkillRadius(conn, own, true, effect));
+                int frenzy = ChargesOf(conn).Effective(ChargeType.Frenzy);
+                int throwSpeed = Get(placed.Mine ? "mine_laying_speed_+%" : "trap_throwing_speed_+%")
+                    + Get("trap_and_mine_throwing_speed_+%")
+                    + frenzy * Get(placed.Mine ? "mine_throwing_speed_+%_per_frenzy_charge" : "trap_throwing_speed_+%_per_frenzy_charge");
+                Publish(placed.Mine ? "virtual_mine_throwing_speed_+%" : "virtual_trap_throwing_speed_+%", throwSpeed);
+                if (Get("trap_trigger_radius_+%") is int triggerPct and not 0)
+                    Publish("virtual_trap_trigger_radius_+%", triggerPct);
+                if (Get("throw_traps_in_circle_radius") is int circleRadius and > 0)
+                    Publish("virtual_throw_traps_in_circle_radius", circleRadius);
+                bool spellArea = !SkillsFor(conn).IsAttack(effect);
+                var areaStats = SkillAreaStats(conn, own, effect, playerStats);
+                int AreaGet(string n) => Stats.Key(n) is uint key ? areaStats.GetValueOrDefault(key) : 0;
+                int baseRadius = SkillArea.BaseRadius(SkillsFor(conn).EffectId(effect), Get);
+                Publish("active_skill_base_area_of_effect_radius", baseRadius);
+                Publish("active_skill_area_of_effect_radius", SkillArea.Radius(baseRadius, AreaGet, spellArea));
+                Publish("total_skill_area_of_effect_radius_+%_including_final", SkillArea.RadiusPercent(AreaGet, spellArea));
+                Publish("skill_area_of_effect_+%", SkillArea.Increased(AreaGet, spellArea));
+            }
+            if (GolemStat(own, "is_totem") != 0)
+            {
+                // Native PlacementWrap::CanStart (0x141962e30) refuses any totem skill when number_of_totems_allowed
+                // (0x3be) is 0, and network stat snapshots skip its calculator (0x1427b75c0).
+                int totemLimit = TotemLimit(conn, id);
+                Publish("number_of_totems_allowed", totemLimit);
+                Publish("skill_display_number_of_totems_allowed", totemLimit);
+                Publish("skill_is_totemified", 1);
+                Publish("totem_range", (int)Math.Round(TotemTargetRange(conn, id)));
+                if (Get("base_totem_duration") is int baseTotemMs and > 0)
+                    Publish("totem_duration", (int)Math.Round(baseTotemMs * Math.Max(0, 100 + Get("totem_duration_+%")) / 100.0));
+            }
+            if (SkillsFor(conn).IsBrand(effect))
+            {
+                Publish("brands_per_target_limit", BrandMaxPerTarget(playerStats, own));
+                if (GolemStat(own, "base_sigil_repeat_frequency_ms") > 0)
+                    Publish("sigil_repeat_frequency_ms", (int)Math.Round(1000 * BrandActivationSeconds(conn, supported, playerStats)));
+                if (GolemStat(own, "base_secondary_skill_effect_duration") > 0)
+                    Publish("secondary_skill_effect_duration", (int)Math.Round(1000 * BrandDetachedDurationSeconds(playerStats, own)));
             }
             Publish("skill_is_instant", GolemStat(own, "base_skill_is_instant") != 0 ? 1 : 0);
             if (CurseCatalog.Hex(SkillsFor(conn).EffectId(effect) ?? ""))
@@ -839,8 +1055,11 @@ public static partial class Game
             }
             if (SkillsFor(conn).FindByRow(id, effect, supported.Level, [.. stats.Select(kv => (kv.Key, kv.Value))]) is { } skill)
             {
-                Console.WriteLine($"[gateway] gem skill 0x{skill.Id:x4} {name} level {level} quality {quality} (effect {effect}): GEPL {skill.EffectsPerLevelRow}, " +
-                    $"GESSPL {skill.StatSetsPerLevelRow}, " + string.Join(", ", own.Select(kv => $"{Stats.Name(kv.Key)} {kv.Value}")));
+                // Per gem, every time a stat rebuild walks the bar: 1264 lines (up to 64 in one second) in a 3-minute
+                // fight, ~45 KB/s of log, which the rebuild then waited on. Only under Game_TRACE=skills.
+                if (ServerTrace.Skills)
+                    Console.WriteLine($"[gateway] gem skill 0x{skill.Id:x4} {name} level {level} quality {quality} (effect {effect}): GEPL {skill.EffectsPerLevelRow}, " +
+                        $"GESSPL {skill.StatSetsPerLevelRow}, " + string.Join(", ", own.Select(kv => $"{Stats.Name(kv.Key)} {kv.Value}")));
                 yield return skill with { Supports = [.. supported.Supports.Select(s => SkillsFor(conn).FindByRow(0, s.Effect.Row, s.Gem.Level))
                     .OfType<GrantedSkill>().Select(s => new GrantedSupport(s.EffectsPerLevelRow, s.StatSetsPerLevelRow)
                     { ExtraStatSets = [.. s.ExtraStatSets.Select(e => e.Row)] })] };
@@ -858,29 +1077,34 @@ public static partial class Game
     // masks (0x53 sets them, so 0 would clear "Always Attack Without Moving"). The default attack goes on slot 0 (left
     // mouse button) only when nothing at all was saved for that slot; nothing is sent without a saved bar, so the client
     // keeps its own default.
-    public static async Task SendSkillBar(string remote, NetworkStream stream, ConnectionCiphers ciphers, ClientState conn)
+    public static Task SendSkillBar(string remote, NetworkStream stream, ConnectionCiphers ciphers, ClientState conn) =>
+        Send(remote, stream, ciphers, [], "0x0053 current skill bar", atGate: () => SkillBarRecord(conn));
+
+    // A bind received while an earlier refresh waits for the send gate must win over that refresh.
+    internal static byte[]? SkillBarRecord(ClientState conn)
     {
-        FillSkillBar(conn);
-        var save = CharacterSaves.Load(CharacterName(conn));
-        var saved = save?.SkillBar;
-        if (saved is not { Count: > 0 } && GameEvents.ExtraSkills(conn).Count == 0) return;
-        var ids = new ushort[InstanceProtocol.SkillBarSlots];
-        var byEffect = GemSkillEffects(conn).Select(g => (g.Id, Effect: SkillsFor(conn).EffectId(g.Effect)))
-            .Append((Id: SkillCatalog.FirstSkillId, Effect: SkillEffectId(conn, SkillCatalog.FirstSkillId)))
-            .Where(e => e.Effect is not null).GroupBy(e => e.Effect!).ToDictionary(g => g.Key, g => g.First().Id);
-        if (saved is { Count: > 0 })
-            foreach (var (slot, entry) in saved)
-            {
-                if (slot < 0 || slot >= ids.Length) continue;
-                if (entry.StartsWith("Action/") && SkillsFor(conn).ActionSkillId(entry["Action/".Length..]) is ushort action) ids[slot] = action;
-                else if (byEffect.TryGetValue(entry, out ushort id)) ids[slot] = id;
-            }
-        if (saved is not { Count: > 0 } || !saved.ContainsKey(0)) ids[0] = SkillCatalog.FirstSkillId;
-        foreach (var build in GameEvents.SkillBarBuilding.For(conn)) build(conn, ids);
-        ushort attackInPlace = save?.AttackInPlaceSlots ?? 0, mask52 = save?.SkillBarMask52 ?? 0;
-        await Send(remote, stream, ciphers, InstanceProtocol.SkillBar(ids, attackInPlace, mask52),
-            $"0x0053 skill bar: {string.Join(", ", ids.Select((id, i) => id == 0 ? null : $"slot {i} 0x{id:x4}").OfType<string>())}" +
-            $", attack in place 0x{attackInPlace:x4}, 0x52 mask 0x{mask52:x4}");
+        lock (conn.Monsters)
+        {
+            FillSkillBar(conn);
+            var save = CharacterSaves.Load(CharacterName(conn));
+            var saved = save?.SkillBar;
+            if (saved is not { Count: > 0 } && GameEvents.ExtraSkills(conn).Count == 0) return null;
+            var ids = new ushort[InstanceProtocol.SkillBarSlots];
+            var byEffect = GemSkillEffects(conn).Select(g => (g.Id, Effect: SkillsFor(conn).EffectId(g.Effect)))
+                .Append((Id: SkillCatalog.FirstSkillId, Effect: SkillEffectId(conn, SkillCatalog.FirstSkillId)))
+                .Where(e => e.Effect is not null).GroupBy(e => e.Effect!).ToDictionary(g => g.Key, g => g.First().Id);
+            if (saved is { Count: > 0 })
+                foreach (var (slot, entry) in saved)
+                {
+                    if (slot < 0 || slot >= ids.Length) continue;
+                    if (entry.StartsWith("Action/") && SkillsFor(conn).ActionSkillId(entry["Action/".Length..]) is ushort action) ids[slot] = action;
+                    else if (byEffect.TryGetValue(entry, out ushort id)) ids[slot] = id;
+                }
+            if (saved is not { Count: > 0 } || !saved.ContainsKey(0)) ids[0] = SkillCatalog.FirstSkillId;
+            foreach (var build in GameEvents.SkillBarBuilding.For(conn)) build(conn, ids);
+            ushort attackInPlace = save?.AttackInPlaceSlots ?? 0, mask52 = save?.SkillBarMask52 ?? 0;
+            return InstanceProtocol.SkillBar(ids, attackInPlace, mask52);
+        }
     }
 
     // Puts the skills that are nowhere on the saved bar into its empty slots (SkillBarLayout), leaving every other slot as
@@ -1010,7 +1234,17 @@ public static partial class Game
 
     public static string? ActorSkillDisabledCore(ClientState conn, int effect, ushort? skillId)
     {
+        if (SkillsFor(conn).EffectId(effect) is "AnimateGuardian" or "AnimateGuardianAltX"
+            && AnimatedGuardianUnavailable(conn)) return "the Animated Guardian died in this area";
+        if (VaalMinionProxyDisabled(conn, effect, skillId) is { } proxy) return proxy;
         if (OwnAuraSkillRestricted(conn, effect, skillId)) return "own aura skills are disabled";
+        if (skillId is ushort beastSkill && BeastKindFor(SkillsFor(conn).EffectId(effect)) is { } beastKind)
+        {
+            var gem = SupportedSkill(conn, beastSkill);
+            if (gem.Effect != effect || !gem.RequirementsMet
+                || gem.WornGrant is not { } grant || grant.EffectId != beastKind.EffectId)
+                return "the beast companion source is unavailable";
+        }
         // Devout of Gruthkul: every spell, auras and triggered spells too (wiki: they cannot be cast or triggered).
         if (CastingSpell(conn, effect) && SpellsDisabled(conn)) return "spells are disabled";
         return SkillsFor(conn).IsWarcry(effect) && Stats.Key("your_warcry_skills_are_disabled") is uint key
@@ -1026,6 +1260,8 @@ public static partial class Game
         if (WeaponRestricted(conn, effect) is { } weapon) return weapon;
         if (!LeagueFor(conn).Rules.AllowsGemEffect(SkillsFor(conn).EffectId(effect)))
             return $"This skill is unavailable in {LeagueFor(conn).Name}";
+        if (WornGrantedSkillsOf(conn).Any(g => g.Effect == effect && IsInactive(conn, g.Host)))
+            return "the granting item is inactive";
         foreach (var place in PlayerInventories.For(CharacterName(conn), ItemsFor(conn)).SocketedGemPlaces())
             if (ItemsFor(conn).GemEffects(place.Gem).Contains(effect) && GemRequirementsUnmet(conn, place.Gem) is { } missing)
                 return missing;
@@ -1039,15 +1275,32 @@ public static partial class Game
     public static string? GemSkillInstanceDisabled(ClientState conn, int effect, ushort skillId, bool triggered = false)
     {
         var gem = SupportedSkill(conn, skillId);
-        if (gem.Effect != effect || gem.SourceGem is null && !gem.Granted) return "skill is unavailable";
+        if (gem.Effect != effect || gem.SourceGem is null && !gem.Granted && gem.WornGrant is null)
+            return "skill is unavailable";
+        if (gem.WornGrant is not null && !gem.RequirementsMet) return "the granting item is inactive";
         if (GolemStat(gem.Stats, "cannot_cast_curses") != 0) return "this curse is triggered by Hextouch";
+        if (!triggered && CurseCatalog.Hex(SkillsFor(conn).EffectId(effect)) && IsBaneLinkedHex(conn, gem))
+            return "this curse is triggered by Bane";
+        if (TravelSkillsExceptDashDisabled(conn, effect, skillId) is { } travel) return travel;
         if (gem.Supports.Any(s => s.Effect.Added.Contains(36))
-            && !TriggeredSpellExecutable(conn, skillId, gem)) return "this trigger payload has no server executor";
+            && !TriggeredSpellExecutable(conn, skillId, gem)
+            && !SnipeTriggeredAttackExecutable(conn, skillId, gem)) return "this trigger payload has no server executor";
         if (!triggered && TriggerOnlyReason(gem) is { } trigger) return trigger;
         if ((ActorSkillInstanceDisabled(conn, effect, skillId) ?? WeaponRestricted(conn, effect)
                 ?? GemRequirementsUnmet(conn, gem.SourceGem)) is { } disabled)
             return disabled;
         return SkillsFor(conn).EffectId(effect) is { } effectId ? ProjectileDefinition(effectId)?.Unavailable?.Invoke(conn) : null;
+    }
+
+    static string? TravelSkillsExceptDashDisabled(ClientState conn, int effect, ushort skillId)
+    {
+        if (!SkillsFor(conn).IsTravel(effect) || IsDashEffect(SkillsFor(conn).EffectId(effect))
+            || Stats.Key("your_travel_skills_except_dash_are_disabled") is not uint travelKey) return null;
+        var gem = SupportedSkill(conn, skillId);
+        if (gem.Effect != effect || gem.SourceGem is null && !gem.Granted && gem.WornGrant is null
+            || gem.WornGrant is not null && !gem.RequirementsMet) return null;
+        return CharacterPlayerStats(conn).GetValueOrDefault(travelKey) == 0
+            ? null : "travel skills except Dash are disabled";
     }
 
     // ItemClasses row 36: the hand type the client gives an empty main hand (11-skills.md §10a, Unarmed 37 = row + 1).
@@ -1060,8 +1313,10 @@ public static partial class Game
     {
         var allowed = SkillsFor(conn).WeaponRestrictions(effect);
         if (allowed.Count == 0) return null;
-        int main = HandType(conn, PlayerInventories.Weapon1)?.ClassRow ?? UnarmedClassRow;
-        return allowed.Contains(main) || HandType(conn, PlayerInventories.Offhand1)?.ClassRow is int off && allowed.Contains(off)
+        bool Fits((Item Item, ItemCatalog.BaseType? Type)? hand, int? emptyClass) =>
+            WeaponIdentity.Allows(allowed, hand?.Type?.ClassRow ?? emptyClass,
+                hand is { } held && WeaponIdentity.AllOneHandMelee(held.Item, ItemsFor(conn).Mods));
+        return Fits(ActiveMainHand(conn), UnarmedClassRow) || Fits(ActiveOffHand(conn), null)
             ? null : "the equipped weapon cannot use this skill";
     }
 
@@ -1077,30 +1332,22 @@ public static partial class Game
     public static IEnumerable<(ushort Id, int Effect, string Name, int Level, int Quality, uint Gem)> GemSkillEffects(ClientState conn)
     {
         string name = CharacterName(conn);
-        return GemSkillEffectsAt(name, ItemsOf(conn).SocketedGemPlaces(),
-            InactiveItems.GetValueOrDefault(name), LeagueFor(conn), GrantedSkillsOf(conn));
+        var equipment = ItemsOf(conn).EquipmentSnapshot();
+        return GemSkillEffectsAt(name, equipment, InactiveItems.GetValueOrDefault(name), LeagueFor(conn),
+            GrantedSkillsOf(conn), WornGrantedSkillsOf(conn, equipment));
     }
 
-    // The passives' granted skills (GrantedSkillsOf) follow the gems, with Gem 0 and their fixed level.
+    // Worn-item grants follow socketed gems; passive grants (GrantedSkillsOf) follow those. Gem 0 marks both virtual
+    // source kinds, while PlayerSkillSourcesAt carries their explicit host identities for admission and supports.
     public static IEnumerable<(ushort Id, int Effect, string Name, int Level, int Quality, uint Gem)> GemSkillEffectsAt(
-        string? character, IReadOnlyList<(byte Row, uint ItemId, int Socket, Item Gem)> places, IReadOnlySet<uint>? inactive,
-        LeagueRuntime league, IReadOnlyList<PassiveGrantedSkills.Grant> granted)
+        string? character, IReadOnlyList<(byte Row, InventoryItem Item)> equipment, IReadOnlySet<uint>? inactive,
+        LeagueRuntime league, IReadOnlyList<PassiveGrantedSkills.Grant> granted,
+        IReadOnlyList<WornGrantedSkills.Grant> worn)
     {
-        var catalog = league.HardMode ? HardModeItems.Value : Items;
-        string name = string.IsNullOrEmpty(character) ? "Exile" : character;
-        var gems = places
-            .Where(g => catalog.ByHash(g.Gem.TypeHash) is not { } type ? !league.HardMode : league.Rules.AllowsGemBase(type.Id))
-            .SelectMany(g => catalog.GemEffects(g.Gem).Select(effect => (g.ItemId, g.Socket, g.Gem, Effect: effect))).ToList();
-        var ids = GemSkillIdsOf.GetOrAdd(name, _ => new GemSkillIds())
-            .Assign([.. gems.Select(g => new GemSkillIds.Gem(g.ItemId, g.Socket, g.Effect)),
-                .. granted.Select(g => new GemSkillIds.Gem(g.Host, 0, g.Effect))], GemSkillIdPool.Value);
-        // Gems in an inactive item grant nothing, but keep their id.
-        for (int i = 0; i < gems.Count; i++)
-            if (ids[i] is ushort id && inactive?.Contains(gems[i].ItemId) != true)
-                yield return (id, gems[i].Effect, catalog.GemName(gems[i].Gem), catalog.GemLevel(gems[i].Gem), gems[i].Gem.Quality, gems[i].Gem.TypeHash);
-        for (int i = 0; i < granted.Count; i++)
-            if (ids[gems.Count + i] is ushort id)
-                yield return (id, granted[i].Effect, granted[i].EffectId, granted[i].Level, 0, 0);
+        // An inactive source keeps its assigned id while present, but grants no published skill.
+        return PlayerSkillSourcesAt(character, equipment, inactive, league, granted, worn)
+            .Where(s => s.Active)
+            .Select(s => (s.Id, s.Effect, s.Name, s.Level, s.Quality, s.Gem));
     }
 
     public static double Dist((int X, int Y) a, (int X, int Y) b) => Math.Sqrt((a.X - b.X) * (a.X - b.X) + (a.Y - b.Y) * (a.Y - b.Y));
@@ -1215,10 +1462,10 @@ public static partial class Game
         {
             // A lethal hit while SendCharacterStats awaited must not turn a Hardcore death into a level-up heal.
             if (conn.Hardcore && (conn.PlayerLife == 0 || conn.HardcoreDeathRecorded)) return;
-            (conn.PlayerLife, conn.PlayerMana) = (conn.PlayerUnreservedLife, (uint)mana);
+            (conn.PlayerLife, conn.PlayerMana) = (LifeCap(conn), (uint)mana);
             conn.EnergyShield.SetMaximum(conn.Pools.EnergyShield, true);
         }
-        await SendWorldRecord(remote, stream, ciphers, conn, PlayerId, InstanceProtocol.LifeUpdate(PlayerId, conn.PlayerLife, conn.PlayerReservedLife), $"0x01b1 player life {conn.PlayerMaxLife}");
+        await SendWorldRecord(remote, stream, ciphers, conn, PlayerId, PlayerLifeUpdate(conn), $"0x01b1 player life {conn.PlayerLife}");
         await SendPlayerMana(remote, stream, ciphers, conn, $"0x01b1 player mana {conn.PlayerMana}");
         await SendPassives(remote, stream, ciphers, conn);
     }
@@ -1247,8 +1494,11 @@ public static partial class Game
     public static async Task SendSkills(string remote, NetworkStream stream, ConnectionCiphers ciphers, ClientState conn)
     {
         if (!CurrentGameRules) return;
+        lock (conn.Monsters) ReconcileBeastCompanionsLocked(conn);
         RefreshVaalSouls(conn);
-        lock (conn.Monsters)
+        // Named, because it is a large block (auras, pools, cooldowns) that runs on every skill refresh, and a waiter that
+        // found the combat lock busy here had no name to show for it.
+        using (conn.Performance.Lock(conn.Monsters, "skills"))
         {
             if (!CurrentGameRules || conn.Closed || conn.LeavingArea || conn.RageRetired) return;
             RefreshVaalSouls(conn);
@@ -1258,28 +1508,34 @@ public static partial class Game
             foreach (var id in conn.Auras.Keys.ToList())
             {
                 var gem = SupportedSkill(conn, id);
-                if (gem.Effect < 0 || SupportedReservation(conn, id) is not { } reservation) continue;
+                if (gem.Effect < 0 || SupportedReservationCost(conn, id) is not { } reservation) continue;
                 var before = conn.Auras[id];
+                var skillStats = gem.Stats.Select(kv => (kv.Key, kv.Value)).ToArray();
                 conn.Auras[id] = before with
                 {
-                    ManaFlat = reservation.Flat, ManaPercent = reservation.Percent,
-                    Level = gem.Level, Quality = gem.Quality
+                    ManaFlat = reservation.ManaFlat, ManaPercent = reservation.ManaPercent,
+                    LifeFlat = reservation.LifeFlat, LifePercent = reservation.LifePercent,
+                    Level = gem.Level, Quality = gem.Quality, WornGrant = gem.WornGrant,
+                    SkillStats = skillStats
                 };
-                conn.AuraStatsDirty |= before != conn.Auras[id];
+                conn.AuraStatsDirty |= before.ManaFlat != reservation.ManaFlat || before.ManaPercent != reservation.ManaPercent
+                    || before.LifeFlat != reservation.LifeFlat || before.LifePercent != reservation.LifePercent
+                    || before.Level != gem.Level || before.Quality != gem.Quality || before.WornGrant != gem.WornGrant
+                    || before.SkillStats is null || !before.SkillStats.SequenceEqual(skillStats);
             }
             if (conn.PetrifiedBlood.Active)
             {
                 var id = conn.PetrifiedBlood.SkillId;
                 var gem = SupportedSkill(conn, id);
                 if (gem.Effect < 0 || SkillsFor(conn).EffectId(gem.Effect) != PetrifiedBlood.EffectId
-                    || SupportedReservation(conn, id) is not { } reservation) conn.PetrifiedBlood.Suspend();
+                    || SupportedReservationCost(conn, id) is not { } reservation) conn.PetrifiedBlood.Suspend();
                 else
                 {
                     var stats = PetrifiedBloodEffectStats(conn, gem.Effect, gem.Level, gem.Quality);
                     var context = ReservationContext(conn, id);
                     conn.PetrifiedBlood.Refresh(gem.Effect, Get(stats, PetrifiedBlood.LoseOverTimeSource),
                         Get(stats, PetrifiedBlood.PreventSource), Get(stats, PetrifiedBlood.LifeCostSource),
-                        reservation.Percent, LowLifeThresholdPct(CharacterPlayerStats(conn)), context.Life, context.Efficiency);
+                        reservation.ManaPercent, LowLifeThresholdPct(CharacterPlayerStats(conn)), context.Life, context.Efficiency);
                     if (!ReservationBudgetFits(conn)) conn.PetrifiedBlood.Suspend();
                     ClampReservedResources(conn);
                     conn.AuraStatsDirty = true;
@@ -1292,6 +1548,9 @@ public static partial class Game
             }
         }
         List<ushort> gone = [], added = [];
+        // Built at the send gate, as every full stat and Actor refresh is (SendPlayerStatSnapshot): the packet that is
+        // written last is then the one built last, the own-aura records it depends on go with it, and a lockstep client
+        // gets it as a world record of the player.
         await SendPlayerStatSnapshot(remote, stream, ciphers, conn, () =>
         {
             var skills = PlayerSkills(conn);
@@ -1303,6 +1562,15 @@ public static partial class Game
         }, "0x02bc player Actor: current skill stats");
         if (!CurrentGameRules) return;
         await SendNativeCooldownRefresh(remote, stream, ciphers, conn);
+        // The skill list above replaces every skill record, and the client's replacement refreshes an existing zero-rate
+        // cooldown entry (0x141ef1573): a guard's held entry would start counting again while its buff runs (issue #1127,
+        // seen on movement, which refreshes the conditional item stats). Re-publish the held rate-0 entry behind the list
+        // so the bar stays frozen; a zero-rate refresh replaces the entry without restarting its animation.
+        // Built at the send gate: a guard that ended while this send waited has its counting entry queued behind, and a
+        // held entry built before would go out after it and freeze the bar with no buff.
+        if (TriggeredGuards.TryGetValue(conn, out _))
+            await Send(remote, stream, ciphers, [], "0x02bc guard cooldown re-held after its skill refresh",
+                atGate: () => HeldGuardCooldownRefresh(conn));
         if (gone.Count > 0) await EndSkillEffects(remote, stream, ciphers, conn, gone);
 
         // The update can take a bound skill off the skill bar (live 2026-10-21: Haste's slot emptied when its aura went on,
@@ -1312,9 +1580,14 @@ public static partial class Game
         // bar first (FillSkillBar: the right mouse button, then Q W E R T …), so it goes out with the bar.
         FillSkillBar(conn);
         var saved = CharacterSaves.Load(CharacterName(conn))?.SkillBar?.Values;
-        // Transient league skills are not part of the saved bar.
+        // Only a real skill change rebuilds the bar: a 0x53 re-creates every slot and resets its cooldown entry to the
+        // skill's own recovery rate, replaying the bar's cooldown animation (issue #1127: a guard's held entry was reset
+        // by the rebuild its own stat-only start sent). A pure stat refresh (a guard or self buff starting/ending, an
+        // aura's stats recalculated) adds and removes nothing, so the slots keep their entries. `added.All` is true on an
+        // empty list, so the change gate comes first. Transient league skills are not part of the saved bar.
         if (GameEvents.ExtraSkills(conn).Count > 0
-            || added.All(id => SkillEffectId(conn, id) is { } effect && saved?.Contains(effect) == true))
+            || (gone.Count > 0 || added.Count > 0)
+                && added.All(id => SkillEffectId(conn, id) is { } effect && saved?.Contains(effect) == true))
             await SendSkillBar(remote, stream, ciphers, conn);
         // The same recalculation may have changed which worn weapons qualify.
         await SendModelIfHandsChanged(remote, stream, ciphers, conn);
@@ -1324,71 +1597,116 @@ public static partial class Game
     // reserved mana comes back.
     public static async Task EndSkillEffects(string remote, NetworkStream stream, ConnectionCiphers ciphers, ClientState conn, IReadOnlyCollection<ushort> gone)
     {
-        List<AuraCatalog.Aura> ended;
-        bool petrifiedEnded;
+        if (!CurrentGameRules || !CurrentGameWork) return;
+        (List<AuraCatalog.Aura> EndedAuras, bool PetrifiedEnded) ending;
+        RighteousFireState? expectedRf = null;
+        HashSet<ushort> ended = [];
         lock (conn.Monsters)
         {
-            if (conn.Closed || conn.LeavingArea || conn.RageRetired) return;
-            ended = [.. conn.Auras.Values.Where(a => gone.Contains(a.SkillId))];
-            foreach (var aura in ended)
+            if (!CurrentGameRules || !CurrentGameWork || conn.Closed || conn.LeavingArea || conn.RageRetired) return;
+            // This notification can outlive the source mutation that produced it. Resolve the canonical rows again so a
+            // current replacement for the same numeric id keeps its owners and saved activation. Actual direct source
+            // retirement calls the shared cleanup eagerly and never uses this stale-notification authority check.
+            using (new PlayerStatScope(conn, fresh: true))
+                foreach (ushort id in gone.Distinct())
+                {
+                    if (CurrentPlayerSkillSourceLocked(conn, id) is not { Active: true } source)
+                    {
+                        ended.Add(id);
+                        continue;
+                    }
+                    var supported = SupportedSkill(conn, id);
+                    if (supported.Effect < 0 || supported.Effect != source.Effect || !supported.RequirementsMet)
+                        ended.Add(id);
+                }
+            if (ended.Count > 0)
             {
-                conn.Auras.Remove(aura.SkillId);
-                EndReservationRuntimeLocked(conn, aura);
-                CharacterSaves.SetAuraActive(CharacterName(conn), aura.EffectId, false);
+                ending = EndNonRighteousFireSkillEffectsLocked(conn, ended);
+                // Non-Righteous-Fire cleanup can change the stats that qualify RF, so evaluate its exact lease after that
+                // dependency. The check still uses the original gone id, independently of the current-row filter.
+                if (conn.RighteousFire is { } rf && gone.Contains(rf.Skill) && !RighteousFireCurrentLocked(conn, rf))
+                    expectedRf = rf;
             }
-            petrifiedEnded = conn.PetrifiedBlood.Active && gone.Contains(conn.PetrifiedBlood.SkillId);
-            if (petrifiedEnded)
+            else
             {
-                conn.PetrifiedBlood.Suspend();
-                CharacterSaves.SetPetrifiedBlood(CharacterName(conn), false);
-            }
-            double now = AreaTime(conn);
-            foreach (var fighter in conn.Summons.Fighters.Values.Where(g => gone.Contains(g.Source)).ToArray())
-                RemoveSummonLocked(conn, fighter, now);
-            foreach (var golem in conn.Golems.All.Values.Where(g => gone.Contains(g.Source)).ToArray())
-                RemoveGolemLocked(conn, golem, now);
-            conn.Golems.Waiting.RemoveAll(w => gone.Contains(w.Saved.Skill));
-            foreach (var placed in conn.Placed.All.Values.Where(p => gone.Contains(p.Skill)).ToArray())
-            {
-                conn.Placed.All.Remove(placed.Id);
-                if (!conn.Placed.Grounds.Any(g => g.Object == placed.Id))
-                    conn.Minions.OutputQueue.Add(new([], "placed skill source removed", WorldId: placed.Id, RemovesObject: true));
-                conn.Placed.Dirty = true;
-                conn.Minions.StatRevision++;
-            }
-            foreach (var ground in conn.Placed.Grounds.Where(g => gone.Contains(g.Source)).ToArray())
-            {
-                conn.Minions.OutputQueue.Add(new([], "placed ground source removed", WorldId: ground.Object, RemovesObject: true));
-                conn.Placed.Grounds.Remove(ground);
-            }
-            if (!conn.Summons.Fighters.Values.Any(g => g.Definition.Kind == "HolyRelic") && conn.Summons.HolyBuff != 0)
-            {
-                conn.Minions.OutputQueue.Add(new(InstanceEntities.RemoveBuff(PlayerId, conn.Summons.HolyBuff), "Holy Relic source removed", WorldId: PlayerId));
-                conn.Summons.HolyBuff = 0;
-                conn.Summons.HolyRegenerationUntil = 0;
-                conn.Summons.HolyRegenerationPerMinute = 0;
-                conn.Minions.StatRevision++;
-            }
-            if (ended.Count > 0 || petrifiedEnded)
-            {
-                conn.AuraStatsDirty = true;
-                conn.Pools = PoolsFor(conn, conn.Pools.Level);
-                conn.ApplyMovementSpeed();
+                // RF-only stale cleanup must not call the shared helper: it also reconciles unrelated owners.
+                if (conn.RighteousFire is { } rf && gone.Contains(rf.Skill) && !RighteousFireCurrentLocked(conn, rf))
+                    expectedRf = rf;
+                if (expectedRf is null) return;
+                ending = (new List<AuraCatalog.Aura>(), false);
             }
         }
         SaveSummons(conn);
         SaveGolems(conn);
         await RefreshGolemBuffs(remote, stream, ciphers, conn);
-        if (ended.Count > 0 || petrifiedEnded)
+        if (ending.EndedAuras.Count > 0 || ending.PetrifiedEnded)
         {
             await SendOwnAuraChanges(remote, stream, ciphers, conn);
-            string why = ended.Count > 0
-                ? $"aura {string.Join(", ", ended.Select(a => a.Name))} off (gem left)"
+            string why = ending.EndedAuras.Count > 0
+                ? $"aura {string.Join(", ", ending.EndedAuras.Select(a => a.Name))} off (gem left)"
                 : "Petrified Blood off (gem left)";
             await SendCharacterStats(remote, stream, ciphers, conn, why);
             await SendPlayerMana(remote, stream, ciphers, conn, $"0x01b1 player mana {conn.PlayerMana}/{conn.Pools.Mana}, {ReservedMana(conn)} reserved");
         }
-        if (conn.RighteousFire is { } rf && gone.Contains(rf.Skill)) await EndRighteousFire(remote, stream, ciphers, conn, "its gem left");
+        if (expectedRf is not null) await EndRighteousFire(remote, stream, ciphers, conn, "its gem left", expectedRf);
     }
-}
 
+    // The non-Righteous-Fire owners that end with an actual source can share this synchronous mutation. The caller holds
+    // Monsters; only immutable cleanup packets are queued here and every async presentation remains in a wrapper.
+    private static (List<AuraCatalog.Aura> EndedAuras, bool PetrifiedEnded) EndNonRighteousFireSkillEffectsLocked(
+        ClientState conn, IReadOnlyCollection<ushort> gone)
+    {
+        List<AuraCatalog.Aura> ended = [.. conn.Auras.Values.Where(a => gone.Contains(a.SkillId))];
+        foreach (var aura in ended)
+        {
+            conn.Auras.Remove(aura.SkillId);
+            EndReservationRuntimeLocked(conn, aura);
+            CharacterSaves.SetAuraActive(CharacterName(conn), aura.EffectId, false);
+        }
+        if (ended.Any(a => StanceCatalog.IsStance(a.EffectId)))
+            ReconcileStanceSelectionLocked(conn, persist: true);
+        bool petrifiedEnded = conn.PetrifiedBlood.Active && gone.Contains(conn.PetrifiedBlood.SkillId);
+        if (petrifiedEnded)
+        {
+            conn.PetrifiedBlood.Suspend();
+            CharacterSaves.SetPetrifiedBlood(CharacterName(conn), false);
+        }
+        double now = AreaTime(conn);
+        foreach (var fighter in conn.Summons.Fighters.Values.Where(g => gone.Contains(g.Source)).ToArray())
+            RemoveSummonLocked(conn, fighter, now);
+        foreach (var golem in conn.Golems.All.Values.Where(g => gone.Contains(g.Source)).ToArray())
+            RemoveGolemLocked(conn, golem, now);
+        conn.Golems.Waiting.RemoveAll(w => gone.Contains(w.Saved.Skill));
+        foreach (var placed in conn.Placed.All.Values.Where(p => gone.Contains(p.Skill)).ToArray())
+        {
+            conn.Placed.All.Remove(placed.Id);
+            if (!conn.Placed.Grounds.Any(g => g.Object == placed.Id))
+                conn.Minions.OutputQueue.Add(new(InstanceProtocol.RemoveObject(placed.Id), "placed skill source removed", WorldId: placed.Id, RemovesObject: true));
+            conn.Placed.Dirty = true;
+            conn.Minions.StatRevision++;
+        }
+        foreach (var ground in conn.Placed.Grounds.Where(g => gone.Contains(g.Source)).ToArray())
+        {
+            conn.Minions.OutputQueue.Add(new(InstanceProtocol.RemoveObject(ground.Object), "placed ground source removed", WorldId: ground.Object, RemovesObject: true));
+            conn.Placed.Grounds.Remove(ground);
+        }
+        if (!conn.Summons.Fighters.Values.Any(g => g.Definition.Kind == "HolyRelic") && conn.Summons.HolyBuff != 0)
+        {
+            conn.Minions.OutputQueue.Add(new(InstanceEntities.RemoveBuff(PlayerId, conn.Summons.HolyBuff), "Holy Relic source removed", WorldId: PlayerId));
+            conn.Summons.HolyBuff = 0;
+            conn.Summons.HolyRegenerationUntil = 0;
+            conn.Summons.HolyRegenerationPerMinute = 0;
+            conn.Minions.StatRevision++;
+        }
+        if (ended.Count > 0 || petrifiedEnded)
+        {
+            conn.AuraStatsDirty = true;
+            conn.Minions.StatRevision++;
+            conn.Pools = PoolsFor(conn, conn.Pools.Level);
+            conn.ApplyMovementSpeed();
+        }
+        return (ended, petrifiedEnded);
+    }
+
+
+}

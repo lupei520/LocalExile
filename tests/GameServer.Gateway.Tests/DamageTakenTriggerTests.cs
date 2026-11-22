@@ -161,6 +161,7 @@ public class DamageTakenTriggerTests
             finally { session.Invalidate(); }
         });
         VerifyCriticalTrigger();
+        VerifyMeleeKillTrigger();
         VerifyChannelTrigger();
         VerifyAwakenedCriticalTrigger();
     }
@@ -217,6 +218,29 @@ public class DamageTakenTriggerTests
         var guardPacket = Game.TriggeredGuardPresentation(conn, now);
         Assert.Equal(1u, System.Buffers.Binary.BinaryPrimitives.ReadUInt32BigEndian(guardPacket.AsSpan(guardPacket.Length - 8)));
         Assert.Equal(54u, System.Buffers.Binary.BinaryPrimitives.ReadUInt32BigEndian(guardPacket.AsSpan(guardPacket.Length - 4)));
+        var guardStats = Game.CharacterPlayerStats(conn);
+        Assert.Equal(100, guardStats[Program.Stats.Key("avoid_bleed_%")!.Value]);
+        var bleedingEnemy = new SpawnedMonster("Steelskin bleed source", new(0, 0, 0), 0, 0, 100)
+        {
+            Mods = MonsterModSet.None with { Effects = new(new Dictionary<string, int> { ["global_bleed_on_hit"] = 1 }) },
+        };
+        var physicalHit = GameServer.Core.World.DamagePacket.Of(GameServer.Core.World.DamageType.Physical, 100, 100);
+        Game.ApplyMonsterDamagingAilmentsLocked(conn, 77, bleedingEnemy, physicalHit, false, now, prepared: guardStats);
+        Assert.False(conn.IncomingAilments.Bleeding(now));
+        conn.Experience = CharacterStats.ExperienceFor(100);
+        var inventories = Game.ItemsOf(conn);
+        foreach (var old in inventories.Items(PlayerInventories.Offhand1).ToArray())
+            inventories.Remove(PlayerInventories.Offhand1, old.Id);
+        var aegisItem = inventories.Add(PlayerInventories.Offhand1, 0, 0,
+            new UniqueCatalog(Program.Items).Create("The Ghastly Theatre", new Random(832))!);
+        conn.Pools = Game.PoolsFor(conn, 100);
+        Assert.True(Game.PhysicalAegisStatus(conn, now).Active);
+        var aegisStats = Game.CharacterPlayerStats(conn);
+        Assert.Equal(0, Game.DamagePlayerHitTyped(conn, 600, 0, 0, now, aegisStats, physicalHit));
+        Assert.Equal(400, Game.PhysicalAegisStatus(conn, now).Current);
+        inventories.Remove(PlayerInventories.Offhand1, aegisItem.Id);
+        conn.Pools = Game.PoolsFor(conn, 100);
+        // Aegis took the previous hit, so all 54 points of the guard buffer remain available.
         Assert.Equal((46, 0, 0), Game.TriggeredGuardHit(conn, 100, 0, 0, now));
         // The level-one shield absorbs only 54, and starts its 3s cooldown when depleted.
         Assert.False(Game.TriggerGuardReady(conn, now + 2.99));
@@ -397,6 +421,51 @@ public class DamageTakenTriggerTests
                 Assert.True(Game.ReleaseCriticalTrigger(conn, session, source, true, true, (20, 0), 10));
                 Assert.False(Game.ReleaseCriticalTrigger(conn, session, source, true, true, (20, 0), 10.135));
                 Assert.True(Game.ReleaseCriticalTrigger(conn, session, source, true, true, (20, 0), 10.137));
+            }
+            finally { session.Invalidate(); }
+        });
+    }
+    // Cast on Melee Kill: only a hostile kill by the linked melee attack releases the next linked spell.
+    static void VerifyMeleeKillTrigger()
+    {
+        WithCharacter(conn =>
+        {
+            conn.Clock.Start();
+            var names = new[] { "SkillGemCleave", "SkillGemFireball", "SkillGemFreezingPulse", "SupportGemCastOnKill" };
+            var robe = ItemCatalog.Create(Program.Items.Find("Simple Robe")!) with
+            { Sockets = [.. names.Select(n => new ItemSocket(SocketColour.White,
+                ItemCatalog.Create(Program.Items.Find("Metadata/Items/Gems/" + n)!)))], Links = [4] };
+            Game.ItemsOf(conn).Add(PlayerInventories.BodyArmour, 0, 0, robe);
+            Game.ItemsOf(conn).Add(PlayerInventories.Weapon1, 0, 0, ItemCatalog.Create(Program.Items.Find("Rusted Sword")!));
+            var attack = Game.GemSkillEffects(conn).Single(s => s.Name == "Cleave");
+            var fireball = Game.GemSkillEffects(conn).Single(s => s.Name == "Fireball");
+            var pulse = Game.GemSkillEffects(conn).Single(s => s.Name == "Freezing Pulse");
+            Assert.Null(Game.CaptureCriticalTriggerSource(conn, attack.Id));
+            var source = Assert.IsType<Game.LinkedTriggerSource>(Game.CaptureMeleeKillTriggerSource(conn, attack.Id));
+            Assert.Equal(new[] { fireball.Id, pulse.Id }, source.Spells.Select(s => s.Skill));
+            Assert.Contains("melee attack's kill", Game.TriggerOnlyReason(Game.SupportedSkill(conn, fireball.Id))!);
+            Assert.Null(Game.TriggerOnlyReason(Game.SupportedSkill(conn, attack.Id)));
+            Assert.Equal(1.2, GemSupportDamage.Multipliers(GameServer.Core.World.DamageTypeHistory.Fire,
+                [("support_cast_on_melee_kill_spell_damage_+%_final", 20)], new HashSet<int> { 1 }).GeneralOrPhysical, 9);
+            using var listener = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0); listener.Start();
+            using var writer = new System.Net.Sockets.TcpClient(); writer.Connect((System.Net.IPEndPoint)listener.LocalEndpoint);
+            using var reader = listener.AcceptTcpClient();
+            var session = new Game.ProjectileSession("comk-test", writer.GetStream(), new ConnectionCiphers(new byte[64], false), conn);
+            try
+            {
+                int action = conn.ActionCount; uint mana = conn.PlayerMana;
+                Assert.False(Game.ReleaseMeleeKillTrigger(conn, session, source, false, true, (20, 0), 10));
+                Assert.False(Game.ReleaseMeleeKillTrigger(conn, session, source, true, false, (20, 0), 10));
+                Assert.Equal(mana, conn.PlayerMana);
+                Assert.True(Game.ReleaseMeleeKillTrigger(conn, session, source, true, true, (20, 0), 10));
+                session.AdvanceTo(0);
+                var first = Assert.IsType<ProjectileOffense>(Assert.Single(session.Runtime.Projectiles).Use.Payload);
+                Assert.Equal(fireball.Id, first.SourceSkill); Assert.False(first.ClientPredicted);
+                Assert.True(conn.PlayerMana < mana);
+                Assert.True(Game.ReleaseMeleeKillTrigger(conn, session, source, true, true, (20, 0), 10));
+                session.AdvanceTo(0);
+                Assert.Contains(session.Runtime.Projectiles, p => ((ProjectileOffense)p.Use.Payload!).SourceSkill == pulse.Id);
+                Assert.Equal(action, conn.ActionCount);
             }
             finally { session.Invalidate(); }
         });

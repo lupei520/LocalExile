@@ -22,6 +22,12 @@ public static class InstanceEntities
     {
         Span<byte> b = path.Length <= 256 ? stackalloc byte[path.Length] : new byte[path.Length];
         for (int i = 0; i < path.Length; i++) b[i] = (byte)path[i];
+        return Murmur2(b);
+    }
+
+    /// <summary>MurmurHash2 (32-bit, seed 0) over bytes (0x140df6e10).</summary>
+    public static uint Murmur2(ReadOnlySpan<byte> b)
+    {
         const uint m = 0x5bd1e995;
         uint h = (uint)b.Length;
         int p = 0;
@@ -71,6 +77,11 @@ public static class InstanceEntities
     public static (byte Preset, uint Node, byte Flag) ReadAtlasRefund(ReadOnlySpan<byte> m) =>
         (m[2], (uint)(m[3] << 24 | m[4] << 16 | m[5] << 8 | m[6]), m[7]);
 
+    /// <summary>C→S 0x2a8 (3 bytes): an Atlas tree tab picked; u8 the tab's AtlasTrees row, the preset to make active.
+    /// C→S 0x40 and 0x41 (3 bytes, u8 the active preset) are the Atlas tree's analogues of 0x37 and 0x38.</summary>
+    public const ushort AtlasTreeTabId = 0x2a8, AtlasRefundAllId = 0x40, AtlasTreeWidgetId = 0x41;
+    public const int AtlasTreeTabLength = 3;
+
     public const ushort AddBuffId = 0x1c1, RemoveBuffId = 0x1c2;
 
     /// <summary>
@@ -85,7 +96,8 @@ public static class InstanceEntities
     /// per GrantedStats value when its IsRecovery (+0x7c) is set (<paramref name="values"/>: the caller must give exactly
     /// that many, or the client misreads the message), and a u32-counted list of u32 (<paramref name="list"/>, buff +0x80: a
     /// RecordSkillUseLocations buff's first entry and the <c>frost_fury_stage</c> buff's entries 1 and 2 (the client's
-    /// Winter Orb channelling art), which those behaviours read unchecked: give at least the entries the row's behaviour
+    /// Winter Orb channelling art), and MirageArcherVisualBuff's element 0 / MirageArcherDisplayBuff's elements 0..2,
+    /// which those behaviours read unchecked: give at least the entries the row's behaviour
     /// reads, since an empty list leaves the vector null). The buff's visual (BuffVisuals)
     /// plays while it lasts. u68 is the raw IEEE-754 f32 duration in seconds (not integer milliseconds);
     /// f6c is the countdown rate (default 1.0). A duration is drawn as a countdown clock under the icon (below the
@@ -123,6 +135,14 @@ public static class InstanceEntities
     /// <summary>S→C 0x1c2 (class 0x1435e8418, read 0x141fe65f0): object header, u16 buff instance: the buff ends.</summary>
     public static byte[] RemoveBuff(uint objectId, ushort buffInstance) =>
         new LoginWriter().U16(RemoveBuffId).U32(objectId).U32(0).U16(0).U16(buffInstance).ToArray();
+
+    /// <summary>C→S 0x4b (6 bytes, 3.29.3c class 0x1431767e8, write 0x140911210, UI right-click handler 0x1402718c0 → 0x140284470):
+    /// the player right-clicked a removable buff icon (BuffDefinitions.Removable == 1). u32 BE buff instance id (zero-extended
+    /// from the u16 buff instance sent by S→C 0x1c1 and removed by S→C 0x1c2).</summary>
+    public const ushort CancelBuffId = 0x4b;
+    public const int CancelBuffLength = 6;
+
+    public static uint ReadCancelBuff(ReadOnlySpan<byte> m) => BinaryPrimitives.ReadUInt32BigEndian(m[2..]);
 
     public const ushort CharacterPassivesId = 0x33, AllocatePassiveId = 0x34, MasteryEffectId = 0x35, PanelToggleId = 0x123;
     public const int MasteryEffectLength = 6;
@@ -251,6 +271,26 @@ public static class InstanceEntities
     public static byte[] ComponentUpdate(uint entityId, byte componentIndex, byte[] data) =>
         new LoginWriter().U16(ComponentUpdateId).U32(entityId).U32(0).U16(0).Blob([componentIndex, .. data]).ToArray();
 
+    public const ushort AddTaskId = 0x2c2, UpdateTaskId = 0x2c3, RemoveTaskId = 0x2c5;
+
+    /// <summary>
+    /// S→C 0x2c2 (world group, read 0x141fe6e90, world handler 0x14218ddf0): world header, u16 GameObjectTasks HASH16
+    /// (big-endian here, unlike the creation blob's task list), blob16 the task's own data. Entity 0 adds a task to the
+    /// world; an id the client has no factory for is fatal ("Unrecognised task serialised by server").
+    /// </summary>
+    public static byte[] AddTask(uint entityId, ushort task, byte[] data) => TaskMessage(AddTaskId, entityId, task, data);
+
+    /// <summary>S→C 0x2c3: the same layout as 0x2c2; replaces a running task's data (an unknown one logs "Client task not
+    /// found for server task update").</summary>
+    public static byte[] UpdateTask(uint entityId, ushort task, byte[] data) => TaskMessage(UpdateTaskId, entityId, task, data);
+
+    /// <summary>S→C 0x2c5: world header and the u16 task id (the message holds nothing else; byte order as 0x2c2's, M).</summary>
+    public static byte[] RemoveTask(uint entityId, ushort task) =>
+        new LoginWriter().U16(RemoveTaskId).U32(entityId).U32(0).U16(0).U16(task).ToArray();
+
+    static byte[] TaskMessage(ushort id, uint entityId, ushort task, byte[] data) =>
+        new LoginWriter().U16(id).U32(entityId).U32(0).U16(0).U16(task).Blob(data).ToArray();
+
     /// <summary>S→C 0x2bc to an object's StateMachine (reader 0x141e42a90): all its shared states and timers again
     /// (<see cref="StateMachineData.Write"/>); the client runs the events of every state whose value changed.</summary>
     public static byte[] StateMachineUpdate(uint entityId, byte componentIndex, StateMachineData states)
@@ -320,6 +360,17 @@ public static class InstanceEntities
         return ComponentUpdate(playerId, PlayerObject.ActorComponentIndex, w.ToArray());
     }
 
+    /// <summary>Actor 0x0100: incremental minion ownership (0x142199c20). Source zero removes an id;
+    /// other entries append, so changing a source/type first requires a removal.</summary>
+    public static byte[] PlayerMinionsChange(uint playerId, IReadOnlyList<MinionOwnershipChange> changes,
+        bool canDetonateMines = false)
+    {
+        var w = new BlobWriter().U16(canDetonateMines ? (ushort)0x180 : (ushort)0x100)
+            .U16(checked((ushort)changes.Count));
+        foreach (var change in changes) w.U32(change.Id).U16(change.Source).U16(change.Type);
+        return ComponentUpdate(playerId, PlayerObject.ActorComponentIndex, w.ToArray());
+    }
+
     /// <summary>Actor 0x40's cooldown trailer (0x14219e694..0x14219e948), without replacing any skill.
     /// Existing entries are replaced, not consumed/appended: remaining and total BASE seconds, recovery rate, flags.
     /// The first entry retains progress; later spent uses have a full base budget and recover in sequence.
@@ -349,16 +400,29 @@ public static class InstanceEntities
     /// <summary>
     /// The player's experience (0x2bc to the Player component, reader <c>0x141e85520</c>): u16 flags, bit0 = u32 experience,
     /// which goes through the same setter as creation (<c>0x141e85da0</c>): the level is derived again from it and, when
-    /// it changed, the component's level-change handler (vtable +0x108) runs. The other flags stay off.
+    /// it changed, the component's level-change handler (vtable +0x108) runs and <c>InGameState::OnPlayerLevelUp</c>
+    /// (<c>0x140d5b2f0</c>, vtable <c>0x1431f6458</c> +0x08) automatically plays matching <c>CharacterAudioEvents</c> rows
+    /// (<c>LevelUp&lt;N&gt;</c>: 2, 3, 5, 10, 15, 20, 30, 50, 70, 90). The other flags stay off.
     /// </summary>
     public static byte[] PlayerExperienceUpdate(uint playerId, uint experience) =>
         ComponentUpdate(playerId, PlayerObject.PlayerComponentIndex, new BlobWriter().U16(1).U32(experience).ToArray());
 
     /// <summary>
-    /// The player's quest flags (0x2bc to the Player component, reader 0x141e85520): u16 flags, bit1 (0x02) = the whole
+    /// The player's quest flags (0x2bc to the Player component, reader <c>0x141e85520</c>): u16 flags, bit1 (0x02) = the whole
     /// quest-flag set again (<see cref="PlayerObject.WriteFlagSet"/>, QuestFlags.dat rows). The World panel shows an area's
-    /// pin only when the area's access flags (WorldAreas +0x54) are all set (0x14077ecf0). Bit3 (0x08) would replace the
+    /// pin only when the area's access flags (WorldAreas +0x54) are all set (<c>0x14077ecf0</c>). Bit3 (0x08) would replace the
     /// second set (+0x1d0), bit9 (0x200) the 9 raw bytes (+0x1e8).
+    /// <para>
+    /// <b>Player voice lines (3.29.3c verified):</b> there is no dedicated S→C <c>CharacterAudioEvents</c> packet (S→C
+    /// <c>0x1c7</c> is <c>NPCTextAudio</c>, S→C <c>0x1c8</c> is <c>NPCConversations</c>). Instead, updating quest flags
+    /// notifies <c>CharacterAudioController</c> (<c>0x14010bd30</c>, vtable <c>0x143027020</c> +0x10), which diffs the
+    /// bitset against the baseline snapshotted on player creation (<c>0x140108c80</c>), scans <c>Data/CharacterAudioEvents.dat</c>
+    /// (<c>0x14012b660</c>, 0x52-byte rows), and plays the <b>first</b> row whose <c>Event</c> (<c>QuestFlags</c> row)
+    /// transitioned 0 → 1 via <c>0x14010cad0</c> (using row +0x18 delay ms and +0x1c cooldown ms; skipped if
+    /// <c>IsPVPOnlyCharacter</c> HASH32 <c>0x24270667</c> is set). Because <c>0x140108c80</c> snapshots the <c>0x2bb</c>
+    /// creation flags, a new area's <c>StartQuestFlags</c> (<c>Visited-*</c>) must arrive in <c>0x2bc</c> after <c>0x2bb</c>
+    /// for <c>Enter*</c> voice lines to play.
+    /// </para>
     /// </summary>
     public static byte[] PlayerQuestFlagsUpdate(uint playerId, IEnumerable<int> questFlags)
     {
@@ -549,6 +613,10 @@ public sealed record AreaTransitionObject(int GridX, int GridY, ushort Destinati
     /// open for a script to gate (Izaro's arena's ways out until he falls). Server side only.</summary>
     public bool LayoutDisabled { get; init; }
 
+    /// <summary>The ExtraTerrainFeatures row whose sub-area this gate links to its map (HarvestEncounter's Sacred Grove), or
+    /// null. Server side only.</summary>
+    public string? Feature { get; init; }
+
     /// <summary>Whether the exit stands in a town. Only then does the client read the compact int (<see cref="Index"/>)
     /// after the destination: 0x141e5fdc0 reads it when the state is 0 and the byte at +0x14 of the current area's
     /// WorldAreas row (entity +8 → world +0x78 → +0xb0) is set, which is IsTown; the server-side writer 0x141e5fcf0
@@ -564,17 +632,26 @@ public sealed record AreaTransitionObject(int GridX, int GridY, ushort Destinati
     /// resolved by 0x1424fe990): a gate's "teleportN-&lt;key&gt;", e.g. BrutusAreaName "The Warden's Quarters".</summary>
     public uint? Label { get; init; }
 
+    /// <summary>Optional trailing StateMachine component (reader 0x141e42430; 00 00 for zero shared states and timers).</summary>
+    public StateMachineData? StateMachine { get; init; }
+
     /// <summary>Components that read data, in the order the client deserializes them for this type (traced live
     /// 2026-10-16: Positioned, BaseEvents (no data), Animated, AreaTransition (live vtable 0x143479f98), Stats,
     /// ObjectMagicProperties, MinimapIcon, InteractionAction, then two components the loop does not reach).</summary>
     public static readonly string[] ComponentOrder =
         ["Positioned", "Animated", "AreaTransition", "Stats", "ObjectMagicProperties", "MinimapIcon", "InteractionAction"];
 
-    /// <summary>Whether a type with these components (BaseEvents reads nothing) can use this blob: exactly
-    /// <see cref="ComponentOrder"/>. Types that add components (e.g. Transitionable) cannot: see
-    /// AreaTransitionCatalog.Resolve in the Gateway.</summary>
-    public static bool CanSerialize(IEnumerable<string> components) =>
-        components.Where(c => c != "BaseEvents").SequenceEqual(ComponentOrder);
+    /// <summary>Whether a type with these components (BaseEvents reads nothing) can use this blob:
+    /// <see cref="ComponentOrder"/> or <see cref="ComponentOrder"/> followed by a trailing <c>StateMachine</c>. Types
+    /// that add other components (e.g. Transitionable) cannot: see AreaTransitionCatalog.Resolve in the Gateway.</summary>
+    public static bool CanSerialize(IEnumerable<string> components)
+    {
+        var list = components.Where(c => c != "BaseEvents").ToArray();
+        return list.SequenceEqual(ComponentOrder)
+            || list.Length == ComponentOrder.Length + 1
+                && list[..ComponentOrder.Length].SequenceEqual(ComponentOrder)
+                && list[^1] == "StateMachine";
+    }
 
     public byte[] Blob()
     {
@@ -586,12 +663,12 @@ public sealed record AreaTransitionObject(int GridX, int GridY, ushort Destinati
             switch (c)
             {
                 // the float after x, y is stored at +0x29c: the object's rotation (radians), which turns its model.
-                // flags0 bit2: a fixed height, u32 +0x290 (whole steps of 7.8125; 0x7fffffff = none) and the float
+                // flags0 bit2: a fixed height, i32 +0x290 (−z / 7.8125, 0x7fffffff = none; world z points down) and the float
                 // world z +0x2b4, used instead of the terrain height (0x141e38b40). Tile objects need it: their .tmd
                 // record has its own z.
                 case "Positioned":
                     w.I32(GridX).I32(GridY).F32(Rotation).U16(0).U8((byte)(Height is null ? 0 : 0x04)).U8(0);
-                    if (Height is float z) w.I32((int)MathF.Round(z / 7.8125f)).F32(z);
+                    if (Height is float z) w.I32((int)MathF.Round(-z / 7.8125f)).F32(z);
                     break;
                 // Animated (0x141e5afd0): bit0 + a u32-counted UTF-16 .ao path (anything else throws "Filename must
                 // end with .ao"): the area transition's model, the white surface highlighted on hover. For a tile object it is the
@@ -613,6 +690,7 @@ public sealed record AreaTransitionObject(int GridX, int GridY, ushort Destinati
                 case "InteractionAction": w.U8(0); break;
             }
         }
+        StateMachine?.Write(w);
         w.U8(0);            // tasks
         return w.ToArray();
     }
@@ -642,9 +720,13 @@ public sealed record MonsterObject(int GridX, int GridY, uint Life, IReadOnlyLis
 
     /// <summary>Resolved source flags; absent metadata conservatively writes zero.</summary>
     public MonsterLifeData? LifeData { get; init; }
+    /// <summary>The current Energy Shield wire snapshot; the authoritative owned-minion value remains its server double.</summary>
+    public uint EnergyShield { get; init; }
     public IReadOnlyList<VisibleItem>? Equipped { get; init => field = Owned.List(value); }
     /// <summary>A monster with an NPC component can become a quest speaker after a scripted encounter.</summary>
     public bool HasDialogue { get; init; }
+    /// <summary>The Actor's native stance byte, retained in an instance's creation snapshot.</summary>
+    public byte ActorStance { get; init; }
 
     /// <summary>Facing in radians (Positioned +0x29c); the create blobs of the Mystic Fetishes carry 5.236, 1.047 and 3.142.</summary>
     public float Rotation { get; init; }
@@ -663,6 +745,12 @@ public sealed record MonsterObject(int GridX, int GridY, uint Life, IReadOnlyLis
     /// <summary>The attachment's mask byte (as <see cref="EffectObject.AttachFlags"/>).</summary>
     public byte AttachFlags { get; init; }
 
+    /// <summary>Whether the monster blocks walkers on the client (<c>Positioned.blocking</c> in its <c>.ot</c>).
+    /// Non-blocking monsters such as Mirage Archer (<c>Mirage.ot</c>: <c>blocking = false</c>) clear the blocking byte
+    /// and set <c>flags1 0x08</c> (skip walker collision) so they do not trap the player inside a blocking footprint
+    /// where client A* favours 45-degree diagonals.</summary>
+    public bool Blocking { get; init; } = true;
+
     /// <summary>Deserialized components of `Metadata/Monsters/Monster` in read order (scripts/re/ot_components.py).</summary>
     public static readonly string[] BaseComponents =
         ["Positioned", "Stats", "ObjectMagicProperties", "BaseEvents", "Pathfinding", "Buffs", "Life", "Animated",
@@ -671,9 +759,11 @@ public sealed record MonsterObject(int GridX, int GridY, uint Life, IReadOnlyLis
     /// <summary>Components a type may add after the base list that this blob can write. StateMachine (per-type state
     /// lists from the .ot) needs <see cref="StateMachineData"/>; DiesAfterTime's primary vtable 0x1435a7888 and Timer's
     /// only vtable 0x1435ab790 (Solaris and Lunaris, The Harbour Bridge) have a bare `ret` slot 17, so they read nothing;
-    /// InteractionAction (Kraityn, Alira and Oak, Act 2's bandit lords) reads a u8 of flags (0x141e218a0), as on an NPC.</summary>
+    /// InteractionAction (Kraityn, Alira and Oak, Act 2's bandit lords) reads a u8 of flags (0x141e218a0), as on an NPC;
+    /// TriggerableBlockage (Oshabi's Root Wall) is the one component registration whatever the object, read by
+    /// 0x141e47880 as <see cref="QuestObject"/> writes it.</summary>
     static readonly HashSet<string> Extras = ["Transitionable", "MinimapIcon", "Preload", "Functions", "PlayerClass", "StateMachine", "DiesAfterTime",
-        "NPC", "InteractionAction", "Timer"];
+        "NPC", "InteractionAction", "Timer", "TriggerableBlockage"];
 
     /// <summary>The registered type path of a variety at a level (1..100), after S→C 0x20 has registered it:
     /// "&lt;variety Id&gt;@&lt;level&gt;" (0x141ec8df0; the Monster type parses the number after the last '@').</summary>
@@ -696,8 +786,12 @@ public sealed record MonsterObject(int GridX, int GridY, uint Life, IReadOnlyLis
             switch (c)
             {
                 // x, y, f32 rotation (+0x29c), u16 team (+0x1e0; the player is team 0: 0 = friendly, green outline;
-                // 1 = hostile, red), flags; flags1 0x02 + (hidden 0, shown 1) as for the player.
-                case "Positioned": w.I32(GridX).I32(GridY).F32(Rotation).U16(Team).U8(0).U8(0x02).U8(0).U8(1); break;
+                // 1 = hostile, red), flags; flags1 0x02 + (hidden 0, blocking 1/0); non-blocking monsters also set
+                // flags1 0x08 + 1 (+0x1e6 bit 0x40, as PetObject does) so walkers pass through them.
+                case "Positioned":
+                    if (Blocking) w.I32(GridX).I32(GridY).F32(Rotation).U16(Team).U8(0).U8(0x02).U8(0).U8(1);
+                    else w.I32(GridX).I32(GridY).F32(Rotation).U16(Team).U8(0).U8(0x0a).U8(0).U8(0).U8(1);
+                    break;
                 case "Stats": w.Stats(Stats).U32(0).U32(0).U8(0); break;
                 // base magic properties (0x142208700, Instance.MagicProperties): u16 flags (bits 0-2 rarity → +0x7c,
                 // 0 = normal; bit 3 identified → +0x78, which gates the name and the explicit list), u8 +0x7a, the mod
@@ -709,7 +803,7 @@ public sealed record MonsterObject(int GridX, int GridY, uint Life, IReadOnlyLis
                     break;
                 case "Buffs": w.U16(0); break;
                 // life, mana, energy shield pools (current, reserved, i16, u32, u32), then the flags byte.
-                case "Life": Pool(w, Life); Pool(w, 0); Pool(w, 0); w.U8(LifeData?.Flags ?? 0); break;
+                case "Life": Pool(w, Life); Pool(w, 0); Pool(w, EnergyShield); w.U8(LifeData?.Flags ?? 0); break;
                 case "Animated":
                     w.U8((byte)((AnimatedObject is null ? 0 : 1) | (Parent != 0 ? 4 : 0)));
                     if (AnimatedObject is not null) w.WStr32(AnimatedObject);
@@ -720,7 +814,7 @@ public sealed record MonsterObject(int GridX, int GridY, uint Life, IReadOnlyLis
                 case "Inventories": PlayerObject.WriteInventories(w, Equipped); break;
                 // path, u16, u8, (life >= 1: no conditional bytes), u32, u32, then slot 20's two flag bytes.
                 case "Actor":
-                    w.WStr32("").U16(0).U8(0).U32(0).U32(0);
+                    w.WStr32("").U16(0).U8(ActorStance).U32(0).U32(0);
                     if (Skills is { Count: > 0 }) { w.U8(0x40).U8(0); PlayerObject.WriteSkillList(w, Skills); }   // its skills (11-skills.md §3)
                     else w.U8(0).U8(0);
                     break;
@@ -742,6 +836,9 @@ public sealed record MonsterObject(int GridX, int GridY, uint Life, IReadOnlyLis
                 // type); per define_shared_state a compact int value + u8 flags (0x02 keeps the sent value), per
                 // define_shared_timer a u32 + u8. The .ot defaults are sent.
                 case "StateMachine": StateMachine!.Write(w); break;
+                // 0x141e47880: u8 blocked (then, only while blocked, a u8 count of sections). A monster is created
+                // unblocked: its own body is what stands in the way.
+                case "TriggerableBlockage": w.U8(0); break;
                 // ControlZone (slot 17 at 0x1400f1180: ret 0 in 3.29.3c) and BaseEvents, Pathfinding, Monster, Preload,
                 // Functions, PlayerClass, DiesAfterTime, Timer: no data.
             }
@@ -896,8 +993,8 @@ public sealed record EffectObject(int GridX, int GridY, string AnimatedObject)
     /// arrow sends 3, keeping the bone's rotation so the arrow follows aux_projectile_attach.</summary>
     public byte AttachFlags { get; init; }
 
-    /// <summary>Animated flags override: bit0 the .ao path, bit2 the attachment, bit3 the native default animation
-    /// (the rain rig uses 0x09; zero computes 1, or 5 with a parent).</summary>
+    /// <summary>Additional Animated flags: bit0 (.ao path) is always set, bit2 (0x04) is set whenever
+    /// <see cref="Parent"/> is non-zero, and bit3 (0x08) writes the native default animation (the rain rig uses 0x09).</summary>
     public byte AnimatedFlags { get; init; }
 
     /// <summary>Positioned flags0 0x04's two fields: the native skill/action animation row and its time value
@@ -916,16 +1013,19 @@ public sealed record EffectObject(int GridX, int GridY, string AnimatedObject)
         bool scaled = Scale != 1;
         w.U8(0).U8(0);                                              // object flags, base data entry count
         w.I32(GridX).I32(GridY).F32(Rotation).U16(0).U8((byte)((Flags0 & 0x85) | (scaled ? 0x20 : 0))).U8(0x02);   // Positioned: on the terrain, shown
-        if ((Flags0 & 4) != 0) w.U32(AnimationWord).F32(AnimationValue);    // flags0 0x04's native animation fields
+        // Positioned (0x141e323f0) reads flags0 0x20 (scale + x/y stretch) before flags0 0x04 (fixed height / native fields).
         if (scaled) w.F32(Scale).F32(1).F32(1);                     // uniform scale, x and y stretch
+        if ((Flags0 & 4) != 0) w.U32(AnimationWord).F32(AnimationValue);    // flags0 0x04's native fields
         w.U8(0).U8(1);
-        w.U8(AnimatedFlags != 0 ? AnimatedFlags : Parent != 0 ? (byte)5 : (byte)1).WStr32(AnimatedObject); // Animated
-        // Bit 3 makes the client read the animation's id, a second word and its speed after the path (the official
-        // rain rig's 12 bytes: id, 0, 1.0); without them the read runs past the blob and crashes the client.
-        if ((AnimatedFlags & 8) != 0) w.U32(AnimationId).U32(0).F32(1);
+        // Animated (0x141e5afd0) reads bit0 (.ao path), then bit2 (0x04 bone attachment), then bit3 (0x08 animation id/0/speed).
+        byte animatedFlags = (byte)((AnimatedFlags & ~0x04) | 0x01 | (Parent != 0 ? 0x04 : 0));
+        w.U8(animatedFlags).WStr32(AnimatedObject);
         if (Parent != 0)
             w.U32(Parent).F32(0).F32(0).U32((uint)Bone.Length).Bytes(System.Text.Encoding.ASCII.GetBytes(Bone))
                 .U8(AttachKind).U8(AttachFlags).F32(0).F32(0).F32(0);
+        // Bit 3 makes the client read the animation's id, a second word and its speed after the path (the official
+        // rain rig's 12 bytes: id, 0, 1.0); without them the read runs past the blob and crashes the client.
+        if ((animatedFlags & 8) != 0) w.U32(AnimationId).U32(0).F32(1);
         w.U8(0);                                                    // tasks
         return w.ToArray();
     }
@@ -1094,6 +1194,9 @@ public sealed record GrantedSkill(ushort Id, uint EffectsPerLevelRow, uint StatS
     public IReadOnlyList<(uint Row, IReadOnlyList<(uint Key, int Value)> Stats)> ExtraStatSets { get; init => field = Owned.Lists(value); } = [];
 }
 
+/// <summary>One native Actor ownership update; Source zero removes the object.</summary>
+public readonly record struct MinionOwnershipChange(uint Id, ushort Source, ushort Type);
+
 /// <summary>One ordinary stored-use budget; the native duration is base time, not wall time.</summary>
 public readonly record struct SingleUseCooldownUpdate(ushort SkillId, float RemainingBaseSeconds,
     float TotalBaseSeconds, float RecoveryRate, int SpentUses = 1);
@@ -1139,8 +1242,9 @@ public sealed record PlayerObject(string Name, byte ClassIndex, int GridX, int G
     uint Life, uint Mana, uint EnergyShield = 0, uint Experience = 0, bool Shown = true, string? AnimatedObject = null,
     IReadOnlyList<GrantedSkill>? Skills = null, IReadOnlyList<(uint Key, int Value)>? Stats = null,
     IReadOnlyList<VisibleItem>? Equipped = null, IReadOnlyCollection<int>? QuestFlags = null,
-    uint ManaReserved = 0, ushort Hideout = 0, ushort Hideout2 = 0, IReadOnlyCollection<int>? LeagueQuestFlags = null,
-    ushort Portrait = 0, IReadOnlyList<VaalSoulBudget>? Souls = null, ushort PortraitFrame = 0, uint LifeReserved = 0)
+    uint ManaReserved = 0, uint LifeReserved = 0, ushort Hideout = 0, ushort Hideout2 = 0,
+    IReadOnlyCollection<int>? LeagueQuestFlags = null,
+    ushort Portrait = 0, IReadOnlyList<VaalSoulBudget>? Souls = null, ushort PortraitFrame = 0)
 {
     // The connection keeps its player's record: its lists are the record's own (Owned).
     public IReadOnlyList<GrantedSkill>? Skills { get; init => field = Owned.List(value); } = Owned.List(Skills);

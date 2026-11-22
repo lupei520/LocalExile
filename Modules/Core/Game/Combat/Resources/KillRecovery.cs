@@ -13,7 +13,7 @@ public readonly record struct KillRecovery(int Life, int LifePct, int Mana, int 
 
     public static KillRecovery From(Func<string, int> get, int level)
     {
-        bool life = get("cannot_recover_life") == 0, shield = get("cannot_recover_energy_shield") == 0;
+        bool life = !LifeRecovery.NonLeechBlocked(get), shield = get("cannot_recover_energy_shield") == 0;
         return new(
             life ? get("base_life_gained_on_enemy_death") + get("life_gained_on_enemy_death_per_level") * level : 0,
             life ? get("recover_%_maximum_life_on_kill") : 0,
@@ -41,7 +41,9 @@ public static partial class Game
 {
     // A hostile monster the player killed (MonsterKilled, CommitProjectileKill): its "on kill" recovery, at once. The
     // amounts follow the last player stat snapshot (ConfigureLeech), so a pack's deaths do not each rebuild the stats.
-    public static void RecoverOnKill(ClientState conn, SpawnedMonster m)
+    public static void RecoverOnKill(ClientState conn, SpawnedMonster m) => RecoverOnKill(conn, m, null);
+
+    static void RecoverOnKill(ClientState conn, SpawnedMonster m, TinctureKillBonus? tincture)
     {
         lock (conn.Monsters)
         {
@@ -52,8 +54,8 @@ public static partial class Game
             double now = ProjectileWorldTime(conn);
             var k = session.OnKill.For(m.Ignites.Burning || m.Ignites.DiedBurning, m.Ailments.Magnitude(MonsterElementalAilments.Kind.Chill, now) > 0,
                 m.Ailments.ShockedAtDeath(now), m.Ailments.FrozenAtDeath(now));
-            k = k with { Life = k.Life + (session.RecoversLife ? m.Curses["life_granted_when_killed"] : 0),
-                Mana = k.Mana + m.Curses["mana_granted_when_killed"] };
+            k = k with { Life = k.Life + (session.RecoversLife ? m.Curses["life_granted_when_killed"] + (tincture?.Life ?? 0) : 0),
+                Mana = k.Mana + m.Curses["mana_granted_when_killed"] + (tincture?.Mana ?? 0) };
             static double Amount(int flat, int pct, uint maximum) => Math.Max(0, Math.Floor(flat + maximum * (double)pct / 100));
             uint life = conn.PlayerLife, mana = conn.PlayerMana;
             conn.PlayerLife = PetrifiedBlood.RecoverLife(conn, life,

@@ -5,7 +5,10 @@ Part of [Status](../Status.md); what to build next in this area is in
 
 ## Works (verified with the real client)
 
-- Ordinary vendors/Kirac persist stock; hideout Lilly serves new characters: [17](../docs/protocol/17-npcs.md).
+- Ordinary vendors/Kirac persist stock; hideout Lilly serves new characters; campaign Lilly saves her account shop
+  unlock after her introduction: [17](../docs/protocol/17-npcs.md).
+- Gold gambling at the gamble NPCs (black-market window, 3.29 prices and rolls): [17](../docs/protocol/17-npcs.md) §5.
+- `/played` saves online character time across area changes, relog and module reload: [10](../docs/protocol/10-chat-and-commands.md).
 
 - Chat commands `/commands` (`/com`; paged, `/com <name>` for one; replies as chat lines). The development commands
   `/raw <hex>`, `/set_stat`, `/set_speed`, `/set_level <1 to 100>` (saved to the account, sent in place),
@@ -32,6 +35,7 @@ Part of [Status](../Status.md); what to build next in this area is in
 - NPCs in every campaign town (acts 1-10, Oriath, the Karui Shores): each town room's own NPC lines, placed as the
   client places the room (checked against its walk-map capture of every town), with name, minimap icon, model and
   facing.
+  Estimated placements on blocked cells move to nearby walkable ground. Room placements and editable hideout furniture keep their coordinates.
   Their collision footprints now come from inherited OT metadata, including later-act NPC Id aliases.
   The shared routing and overlap correction covers spawned NPCs in towns and hideouts.
   Native walking respected the three NPCs and both stashes in Lioneye's Watch; the guild stash receives
@@ -63,6 +67,8 @@ Part of [Status](../Status.md); what to build next in this area is in
   "Leave Party" removes the player, and a party left with one member is disbanded on both clients.
   Kick and cancel invitation (C→S 0x94) remove a member or drop a pending invitation: the removed player is told (S→C
   0xaa), the rest get the smaller party list (S→C 0xa9), and a party left with one member is disbanded as on Leave.
+  Party rows carry each member's area; campaign travel and quest-gate refusal were checked through the native client.
+  Native map travel arrives outside the owner's device, spends its shared portals on entry and returns to that source ([28](../docs/protocol/28-player-trade.md)).
   Decline and disconnects are open.
   Decline and human-only disconnect cleanup remain open.
   See [28](../docs/protocol/28-player-trade.md) §5.
@@ -109,6 +115,9 @@ Part of [Status](../Status.md); what to build next in this area is in
   See [vendor recipes](../docs/protocol/24-vendor-recipes.md) for supported cases and explicit limitations.
   Live visibility verification pending; see protocol/17-npcs.md.
 - Captured gem grouping is restored; uncaptured classes/vendors use documented ordering, and Kirac refresh UI remains open.
+- Campaign lore interactables (`Metadata/NPC/Info/*` from rooms and tiles, including Letters of Exile, Weathered
+  Carvings, Sailor's Skin, Damp Diary, Shavronne's Journal and Arteri's Letter) spawn with `.ot`-matched components
+  and read/close via `0x84`/`0x85` (not checked live). Docs: [17](../docs/protocol/17-npcs.md).
 - Nessa's development catalogue (awakened/exceptional gems, generic/originator/unique maps) is the optional
   `NessaDevelopmentTabs` module: after her progression tabs or replacing them, live-checked; no league lists it.
   Standard uses progression stock; full unique modifiers, unique-area routing and the updated development display remain partial.
@@ -123,7 +132,7 @@ Part of [Status](../Status.md); what to build next in this area is in
   The native party-menu kick removes any selected bot; `/botinvite <name>` and `/botleave` do the invite and the leave
   from chat, and an invite also matches a bot standing in the player's town that has not been published to them yet
   (a module reload clears that flag until the bot's next update).
-  Followers stand calmly within 60 cells of an idle leader, with rare short adjustments, and enter on clear cells ahead of the entrance.
+  Followers stay within 60 cells with rare idle adjustments, retry rejected steps, and enter ahead on clear cells.
   Moving followers aim ahead along the leader's ordered route and take reachable attacks without chasing off it or cancelling their own swing/cast.
   Gaps over 60 cells get a short catch-up grace before relocation; large jumps return followers immediately.
   Shared deaths hide corpse health bars on each observer, including kills made by controlled party members.

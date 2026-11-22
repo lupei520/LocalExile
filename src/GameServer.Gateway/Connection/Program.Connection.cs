@@ -47,6 +47,7 @@ public partial class Program
         long total = 0;
         uint ticket = 0;
         ClientState? left = null;
+        InstanceState? entered = null;
         bool prepared = false;
         long connectedAt = Stopwatch.GetTimestamp();
         string? reason = null;   // why the connection ended, for the DISCONNECT line
@@ -96,13 +97,28 @@ public partial class Program
                     return;
                 }
                 ushort areaHash = resolved.Area;
-                // An opened map's level goes in 0x1d (0: the client takes the area's WorldAreas level).
-                string characterName = string.IsNullOrEmpty(resolved.Character) ? "Exile" : resolved.Character;
-                byte areaLevel = MapDevice.OpenOf(characterName) is { } openMap && openMap.Area.Hash16 == areaHash
-                    && openMap.Area.Level > 0 ? (byte)Math.Clamp(openMap.Area.Level, 1, 100) : (byte)0;
-                // The client generates the area at the seed and level of 0x1d: a seed the Gateway can generate too.
-                uint seed = AreaLayouts.PlayableSeed(areaHash, resolved.Seed, areaLevel);
                 ulong instanceId = resolved.Instance;
+                var instance = Instances.Enter(instanceId, resolved.Created, resolved.Ssf ? resolved.CharacterId?.ToString("N") : null);
+                entered = instance;
+                var map = MapDevice.Admit(instance, ticket, areaHash, instanceId);
+                // An opened map's level goes in 0x1d (0: the client takes the area's WorldAreas level).
+                byte areaLevel = map is { Area.Level: > 0 } ? (byte)Math.Clamp(map.Area.Level, 1, 100) : (byte)0;
+                // The area stats the instance is played with (0x1d's first list, InstanceEvents.AreaStats): the client
+                // generates its level with them, so the Gateway does too. Composed by the instance's first connection.
+                string characterName = string.IsNullOrEmpty(resolved.Character) ? "Exile" : resolved.Character;
+                var areaLeague = ServerLeagues.Resolve(resolved.LeagueForm, resolved.League, LeagueCatalog.Startup);
+                var areaRequest = new AreaStatsRequest(characterName, resolved.League, areaHash, map);
+                var areaStats = instance.AreaStats(() => InstanceEvents.ComposeAreaStats(areaLeague, areaRequest));
+                // The league content category (0x1d +0x28, InstanceEvents.LeagueCategory): the client picks the topology by it.
+                // Composed by the instance's first connection, as the area stats.
+                int leagueCategory = instance.LeagueCategory(() => InstanceEvents.ComposeLeagueCategory(areaLeague, areaRequest));
+                // The terrain plugin states (0x1d extra data, InstanceEvents.TerrainPluginStates), which a plugin builds its part
+                // of the level from. A Labyrinth room's extra data is its node, so it gets none.
+                var pluginStates = LabyrinthDay.DifficultyOf(AreaLayouts.IdOf(areaHash)) is not null ? []
+                    : instance.TerrainPluginStates(() => InstanceEvents.ComposeTerrainPluginStates(areaLeague, areaRequest));
+                // The client generates the area at the seed, level, stats, category and plugin states of 0x1d: a seed the
+                // Gateway can generate too.
+                uint seed = AreaLayouts.PlayableSeed(areaHash, resolved.Seed, areaLevel, areaStats, leagueCategory, pluginStates);
                 var layout = AreaLayouts.For(areaHash, seed);
                 AreaLayouts.Announce(layout, seed);
                 Console.WriteLine($"[gateway] {remote} ticket 0x{ticket:x8}: {resolved.Character ?? "?"} → instance {instanceId}, {layout.Describe()}");
@@ -112,7 +128,7 @@ public partial class Program
                 Console.WriteLine($"[gateway] {remote} => 0x0011 (start encryption)");
 
                 // Anything after the opening was already encrypted by the client.
-                var conn = new ClientState(layout, ticket, seed) { Character = resolved.Character, CharacterId = resolved.CharacterId, CosmeticPortalVariation = resolved.Character is { Length: > 0 } savedCharacter ? CharacterSaves.PortalCosmetic(savedCharacter) : (ushort)0, PortraitFrame = resolved.PortraitFrame, Account = resolved.Account, League = resolved.League, Hardcore = resolved.Hardcore, Ssf = resolved.Ssf, LeagueForm = resolved.LeagueForm, CameFrom = AreaLayouts.CameFrom.TryRemove(ticket, out var from) ? from : null, Instance = Instances.Enter(instanceId, resolved.Created, resolved.Ssf ? resolved.CharacterId?.ToString("N") : null), InstanceNumber = instanceId, LastTown = resolved.LastTown, ClassRow = Skills.RowOfClass(resolved.Class), Pools = CharacterStats.For(Skills.ClassFor(Skills.RowOfClass(resolved.Class)), resolved.Level), Hnc = new HncSender(keyring.Key(opening.Ticket)), Keyring = keyring };
+                var conn = new ClientState(layout, ticket, seed) { Character = resolved.Character, CharacterId = resolved.CharacterId, InstanceOwner = resolved.InstanceOwner, CosmeticPortalVariation = resolved.Character is { Length: > 0 } savedCharacter ? CharacterSaves.PortalCosmetic(savedCharacter) : (ushort)0, PortraitFrame = resolved.PortraitFrame, Account = resolved.Account, League = resolved.League, Hardcore = resolved.Hardcore, Ssf = resolved.Ssf, LeagueForm = resolved.LeagueForm, CameFrom = AreaLayouts.CameFrom.TryRemove(ticket, out var from) ? from : null, ArrivalEntrance = AreaLayouts.ArrivalEntrances.TryRemove(ticket, out var entrance) ? entrance : null, Instance = instance, InstanceNumber = instanceId, LastTown = resolved.LastTown, ClassRow = Skills.RowOfClass(resolved.Class), Pools = CharacterStats.For(Skills.ClassFor(Skills.RowOfClass(resolved.Class)), resolved.Level), Hnc = new HncSender(keyring.Key(opening.Ticket)), Keyring = keyring };
                 ConnectionMetrics.Add(ciphers, conn.Performance);
                 PacketHistories.Add(ciphers, conn.Packets);
                 left = conn;
@@ -139,18 +155,40 @@ public partial class Program
                 int level = Logic.PrepareCharacter(remote, conn, resolved.Level);
                 prepared = true;
                 var moduleHeader = GameEvents.RunAreaHeader(conn);
-                areaLevel = moduleHeader?.Level ?? areaLevel;
+                byte headerLevel = moduleHeader?.Level ?? areaLevel;
+                bool levelChanged = headerLevel > 0 && headerLevel != areaLevel;
+                areaLevel = headerLevel;
                 // A room of today's Labyrinth names its node (LabyrinthDay): the client then builds the day's layout and
                 // applies the room's overrides and secrets, as the server's own generation of it does (ServerLevels).
                 var labyrinthNode = moduleHeader?.Terrain is null ? LabyrinthDay.NodeFor(layout.Id, seed) : null;
-                // The plaza's door is shut whenever someone comes: each run is chosen at its device again.
-                if (layout.Id == LabyrinthDay.Plaza) conn.Instance.ClearState(LabyrinthDay.PlazaDoorOpen);
+                // A module's own extra data (Delve's) takes the place of the plugin states: the instance and the server's
+                // level drop them too, so both sides build the level without them.
+                bool droppedPluginStates = false;
+                if (pluginStates.Count > 0 && moduleHeader?.Terrain is not null)
+                {
+                    Console.WriteLine($"[gateway] {remote} {layout.Id}: the module's extra data is sent in place of the terrain plugin states");
+                    instance.DropTerrainPluginStates();
+                    ServerLevels.PlayWithoutPluginStates(layout.Id, seed);
+                    pluginStates = [];
+                    droppedPluginStates = true;
+                }
+                // Refresh conn.Layout when AreaHeader dropped plugin states or changed the area level sent in 0x1d,
+                // so the server's layout matches what the client builds.
+                if (droppedPluginStates || levelChanged)
+                {
+                    if (levelChanged) ServerLevels.PlayAtLevel(layout.Id, seed, areaLevel);
+                    layout = AreaLayouts.For(areaHash, seed);
+                    conn.Use(layout);
+                }
+                byte[]? terrainData = moduleHeader?.Terrain ?? (labyrinthNode is not null ? LabyrinthDay.ExtraData(labyrinthNode)
+                    : pluginStates.Count > 0 ? InstanceProtocol.TerrainPluginStates(pluginStates) : null);
                 var area = new AreaInstance(InstanceId: (uint)instanceId, AreaHash: areaHash, Seed: seed, Level: areaLevel,
-                    Text: resolved.League ?? "", LeagueStats: Logic.AreaLeagueStats(conn),
-                    TerrainData: moduleHeader?.Terrain ?? (labyrinthNode is null ? null : LabyrinthDay.ExtraData(labyrinthNode)),
-                    AchievementSets: moduleHeader?.AchievementSets);
-                await Send(remote, stream, ciphers, area.Encode(), $"0x001d {area}; ascendancy family {conn.MainAscendancy.Selection?.Family}" +
-                    (labyrinthNode is null ? "" : $"; labyrinth day {labyrinthNode.Seed} node {labyrinthNode.Row} difficulty {labyrinthNode.Difficulty}"));
+                    Text: resolved.League ?? "", LeagueStats: InstanceEvents.Merge(areaStats, Logic.AreaLeagueStats(conn)),
+                    TerrainData: terrainData,
+                    AchievementSets: moduleHeader?.AchievementSets, B28: (byte)leagueCategory);
+                await Send(remote, stream, ciphers, area.Encode(), $"0x001d {area}; {areaStats.Count} area stat(s); ascendancy family {conn.MainAscendancy.Selection?.Family}" +
+                    (labyrinthNode is null ? "" : $"; labyrinth day {labyrinthNode.Seed} node {labyrinthNode.Row} difficulty {labyrinthNode.Difficulty}") +
+                    string.Concat(pluginStates.Select(p => $"; plugin {p.Plugin} state {Convert.ToHexString(p.State)}")));
                 await Logic.Entered(remote, conn, level, resolved.Level);
                 // A Labyrinth run: the rooms been in, for the Labyrinth map (S→C 0x1cb); anywhere else it ends.
                 if (resolved.Character is { Length: > 0 } runner)
@@ -254,17 +292,23 @@ public partial class Program
             try
             {
                 // The connection ends (a logout, an area change, a crash of the client): what waits in memory is saved now.
+                bool saved = true;
                 try
                 {
                     if (!left.BuildFinalized) Logic.Save(left, prepared);
                 }
                 catch (Exception e)
                 {
+                    saved = false;
                     Console.WriteLine($"[gateway] {remote} unsaved progress not saved at disconnect (kept for the next save): {ServerLog.Describe(e)}");
                 }
                 // What follows must run whatever the rules do, or the player stays in the instance.
                 try { if (!left.BuildFinalized) Logic.Left(left); }
                 catch (Exception e) { Console.WriteLine($"[gateway] {remote} leaving failed: {ServerLog.Describe(e)}"); }
+                // The character has left the game with its save written (not an area change, whose next connection holds
+                // it already). It is still listed in game here, so a login of it waits on Ended below. Not for a
+                // connection that never loaded it (a refused login): another one may still hold the character.
+                if (saved && prepared && !left.TransferAccepted) await GameEvents.RunCharacterAtRest(left);
                 left.Instance.RemovePlayer(left.PeerId);
                 if (InGame.TryRemove(left, out _)) WindowsTimerResolution.Release();
                 ForgetCommands(left);
@@ -278,6 +322,7 @@ public partial class Program
                 left.Ended.TrySetResult();
             }
         }
+        else if (entered is not null) Instances.Leave(entered);   // ended before its ClientState existed
         if (ticket != 0) await InstanceControl.CallAsync(new ControlRequest { Op = "leave", Ticket = ticket });
         string? dump = left is not null && PacketHistory.DumpFolder is { } folder
             ? left.Packets.Dump(folder, remote, $"{remote} {CharacterName(left)} in {left.Layout.Id} seed {left.Seed}: {reason ?? "?"}")
@@ -307,7 +352,9 @@ public partial class Program
             conn.CloseReason = $"the client's stream no longer decodes ({conn.UnframedRun} reads in a row framed nothing): closed, so the client can connect again";
         if (MoveTrace)
             foreach (var (id, bytes) in messages)
-                if (id is 0x0024 or 0x0025 or 0x0190 or 0x0191)
+                // 0x18e click, 0x192 the held button's newest target, 0x193 retarget onto an object, 0x195 release:
+                // a lockstep client's whole move input, beside the predictive 0x24/0x25/0x190/0x191.
+                if (id is 0x0024 or 0x0025 or 0x018e or 0x0190 or 0x0191 or 0x0192 or 0x0193 or 0x0195)
                     Console.WriteLine($"[move-trace] qpc={readAt} recv 0x{id:x4} {Convert.ToHexString(bytes)}");
         foreach (var bytes in inbox.Post(messages, unknown, readAt))
         {
@@ -342,6 +389,9 @@ public partial class Program
                 finally { inbox.Handled(); }
                 handling = null;
                 conn.Performance.Elapsed(LatencyPhase.Handler, start);
+                foreach (var (id, _) in batch.Messages)
+                    if (id == GameServer.Core.Protocol.Instance.InstanceProtocol.AreaGeneratedId)
+                        conn.Performance.AreaLoaded(remote, conn.Layout.Id, start);
                 conn.Performance.MaybeLog(remote, inbox.PendingBatches);
                 var took = Stopwatch.GetElapsedTime(start);
                 if (took > ClientInbox.SlowAfter)
@@ -433,7 +483,15 @@ public partial class Program
             var hold = Stopwatch.GetElapsedTime(heldAt, held);
             gate.Release();
             performance.Elapsed(LatencyPhase.SendHold, heldAt);
-            if (sentId is ushort id) performance.Send(id, held - heldAt);
+            if (sentId is ushort id)
+            {
+                performance.Send(id, held - heldAt, bytes.Length);
+                // Why a full player stat packet went out (its log label names the cause), per interval.
+                if (ConnectionPerformance.LagProbe && id == 0x01b3)
+                    performance.Count(log is not null && log.IndexOf('(') is >= 0 and var open
+                        ? "stats sent " + log[open..(log.IndexOfAny([':', ')'], open) is >= 0 and var close ? close : log.Length)].TrimEnd() + ")"
+                        : "stats sent (no cause in its label)");
+            }
             else if (ConnectionPerformance.LagProbe) performance.EmptySend(SendCaller(), held - heldAt);
             // Temporary: which send holds the gate while input waits behind it.
             if (ConnectionPerformance.LagProbe && hold > TimeSpan.FromMilliseconds(50))

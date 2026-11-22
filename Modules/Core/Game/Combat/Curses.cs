@@ -38,14 +38,16 @@ public static partial class Game
     static int CurseLimit(ClientState conn, IReadOnlyDictionary<uint, int> player)
     {
         int Get(string n) => GolemStat(player, n);
-        return Get("has_curse_limit_equal_to_maximum_power_charges") != 0 ? Get("max_power_charges")
+        // Anathema: the maximum Power Charges (Character.ot's 3 with the mods), not the raw +N stat.
+        return Get("has_curse_limit_equal_to_maximum_power_charges") != 0 ? ChargeMaxima.Of(ChargeType.Power, Get)
             : Math.Max(0, 1 + Get("number_of_additional_curses_allowed"));
     }
 
     public static int CurseRadius(ClientState conn, ushort skill, bool aura, SupportedGem? captured = null, IReadOnlyDictionary<uint, int>? sources = null)
     {
-        var own = (captured ?? SupportedSkill(conn, skill)).Stats; var player = sources ?? CharacterPlayerStats(conn);
-        int Get(string n) => GolemStat(player, n) + GolemStat(own, n);
+        var gem = captured ?? SupportedSkill(conn, skill);
+        var area = SkillAreaStats(conn, gem.Stats, gem.Effect, sources ?? CharacterPlayerStats(conn));
+        int Get(string n) => GolemStat(area, n);
         // Hexes retain their own base radius when Blasphemy converts them to auras.
         return SkillArea.Radius(22,
             n => Get(n) + (n == SkillArea.BaseIncreased ? Get("curse_area_of_effect_+%") : 0), spell: true);
@@ -53,6 +55,10 @@ public static partial class Game
 
     public static bool ApplyCurseLocked(ClientState conn, SpawnedMonster monster, ushort skill, double now, bool aura,
         SupportedGem? captured = null, IReadOnlyDictionary<uint, int>? sources = null)
+        => ApplyCurseLocked(conn, monster, skill, now, aura, captured, sources, 0, 1);
+
+    static bool ApplyCurseLocked(ClientState conn, SpawnedMonster monster, ushort skill, double now, bool aura,
+        SupportedGem? captured, IReadOnlyDictionary<uint, int>? sources, int addedEffect, double effectMultiplier)
     {
         var gem = captured ?? SupportedSkill(conn, skill); string effect = SkillsFor(conn).EffectId(gem.Effect) ?? "";
         if (!CurseCatalog.All.TryGetValue(effect, out var definition) || ExternalTemporalChains(conn, effect)
@@ -66,9 +72,12 @@ public static partial class Game
         double factor = Math.Max(0, 1 + (Get("curse_effect_+%") + Get(definition.Mark ? "mark_effect_+%" : "hex_effect_+%")
             + (definition.Mark ? Get("mark_skills_curse_effect_+%") : 0)
             + Get(ReservationNames.GetValueOrDefault(effect, effect.ToLowerInvariant()) + "_curse_effect_+%")
-            + monster.Mods.Effects["curse_effect_on_self_+%"]) / 100.0)
+            + monster.Mods.Effects["curse_effect_on_self_+%"] + addedEffect) / 100.0)
             * Math.Max(0, 1 + Own("support_blasphemy_curse_effect_+%_final") / 100.0)
-            * Math.Max(0, 1 + Own("support_hextouch_curse_effect_+%_final") / 100.0);
+            * Math.Max(0, 1 + Own("support_hextouch_curse_effect_+%_final") / 100.0)
+            * Math.Max(0, 1 + monster.Mods.Effects["curse_effect_on_self_+%_final"] / 100.0)
+            * Math.Max(0, 1 + monster.Mods.Effects["map_monsters_curse_effect_on_self_+%_final"] / 100.0)
+            * effectMultiplier;
         var stats = gem.Stats.Where(p => CurseRecipientStats.Contains(Stats.Name(p.Key) ?? ""))
             .ToDictionary(p => Stats.Name(p.Key)!, p => (int)Math.Truncate(p.Value * factor));
         double seconds = definition.Mark ? double.PositiveInfinity : SkillDurationModifiers.Seconds(Own("base_skill_effect_duration"),
@@ -118,6 +127,9 @@ public static partial class Game
         ushort skill, (int X, int Y) aim, uint target, int recovery, Func<bool> current)
     {
         var gem = SupportedSkill(conn, skill); string effect = SkillsFor(conn).EffectId(gem.Effect)!;
+        PlayerSkillSource? source;
+        lock (conn.Monsters) source = CurrentPlayerSkillSourceLocked(conn, skill);
+        if (source is not { Active: true }) return false;
         double release = AreaTime(conn) + (CastMs(conn, gem.Effect, skill) ?? 1000) / 1000d;
         var lifetime = CombatLifetime;
         while (true)
@@ -129,7 +141,13 @@ public static partial class Game
                 if (!conn.Paused && AreaTime(conn) >= release)
                 {
                     double now = AreaTime(conn); var player = CharacterPlayerStats(conn);
-                    var currentGem = SupportedSkill(conn, skill); int radius = CurseRadius(conn, skill, false, currentGem, player);
+                    var currentSource = CurrentPlayerSkillSourceLocked(conn, skill);
+                    var currentGem = SupportedSkill(conn, skill);
+                    if (currentSource is not { Active: true } || currentSource.Identity != source.Identity
+                        || currentGem.Effect != gem.Effect || !currentGem.RequirementsMet
+                        || GemSkillInstanceDisabled(conn, currentGem.Effect, skill) is not null) return false;
+                    RecordCompletedCurseCast(conn, effect, conn.Clock.Elapsed.TotalSeconds);
+                    int radius = CurseRadius(conn, skill, false, currentGem, player);
                     foreach (var (id, m) in conn.Monsters)
                         if (CurseCatalog.All[effect].Mark ? id == target : Dist(m.Walk.Position(now), aim) <= radius)
                             ApplyCurseLocked(conn, m, skill, now, false, currentGem, player);
@@ -178,15 +196,21 @@ public static partial class Game
                 double rate = RecipientEffectTime.Rate(2, n => m.Effects[n]);
                 if (rate != oldRate)
                 {
-                    m.Ignites.SetExpiryRate(now, rate); m.Bleeds.SetExpiryRate(now, rate); m.Poisons.SetExpiryRate(now, rate); m.Ailments.SetExpiryRate(now, rate);
+                    SettleBleeding(m, now);
+                    m.Ignites.SetExpiryRate(now, rate); m.Poisons.SetExpiryRate(now, rate); m.Ailments.SetExpiryRate(now, rate);
+                    m.RuleAilments.SetExpiryRate(now, rate);
+                    m.SpiderWebs.SetExpiryRate(now, rate);
                     m.TauntedUntil = RecipientEffectTime.RetimedDeadline(m.TauntedUntil, now, oldRate, rate); m.RecipientDebuffRate = rate;
+                    m.Ruptures.SetExpiryRate(now, rate);
+                    m.Bleeds.SetExpiryRate(now, BleedingExpiryRate(m, now));
                 }
                 m.ReceivedActionFactor = Math.Max(BossMods.SlowestActionFactor(m.Variety), 1 + slow / 100); m.ReceivedActionUntil = slow != 0 ? double.PositiveInfinity : now;
             }
             if (m.Curses.PresentedVersion != m.Curses.Version)
             {
                 var keys = m.Curses.PresentedStats.Concat(m.Curses.Stats.Keys).Distinct().ToArray();
-                bytes.AddRange(InstanceEntities.StatsUpdate(id, keys.Select(n => (Key: Stats.Key(n), Value: m.Effects[n]))
+                bytes.AddRange(InstanceEntities.StatsUpdate(id, keys.Select(n => (Key: Stats.Key(n), Value: m.Effects[n]
+                        + SpiderRecipientStat(m, n, now)))
                     .Where(p => p.Key is not null).Select(p => (p.Key!.Value, p.Value)).ToList()));
                 m.Curses.PresentedStats.Clear(); m.Curses.PresentedStats.UnionWith(m.Curses.Stats.Keys);
                 m.Curses.PresentedVersion = m.Curses.Version;

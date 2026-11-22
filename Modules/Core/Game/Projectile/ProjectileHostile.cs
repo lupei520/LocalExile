@@ -139,12 +139,24 @@ public static partial class Game
         var conn = session.Conn;
         if (OwnedFighter(conn, contact.Target.Id) is { } golem)
         {
-            bool landed = GolemTakeHitLocked(conn, golem, shot.MonsterId, shot.Monster, shot.Attack,
-                Math.Max(AreaTime(conn), contact.At / (double)ProjectileRuntime.QuantaPerSecond), area: shot.Attack.Projectile?.Lobbed == true);
+            bool landed = GolemTakeHitLocked(conn, golem, shot.MonsterId, shot.Monster, shot.Attack with { Damage = shot.Attack.Damage.Scale(contact.Multiplier * shot.MinionDamageFactor) },
+                Math.Max(AreaTime(conn), contact.At / (double)ProjectileRuntime.QuantaPerSecond), area: contact.IsArea || shot.Attack.Projectile?.Lobbed == true);
             session.Enqueue(() => PublishMinionOutcomes(session.remote, session.stream, session.ciphers, conn));
             return landed ? ProjectileHitResult.Hit : ProjectileHitResult.Miss;
         }
-        if (contact.Target.Id != PlayerId || conn.PlayerLife == 0 || InGracePeriod(conn)) return ProjectileHitResult.Miss;
+        if (contact.Target.Id != PlayerId)
+        {
+            var totems = conn.Totems.All;
+            for (int i = 0; i < totems.Count; i++)
+                if (totems[i].Id == contact.Target.Id && totems[i].DecoyRadius > 0)
+                {
+                    double now = contact.At / (double)ProjectileRuntime.QuantaPerSecond;
+                    return DecoyTakeHitLocked(conn, totems[i], shot.Monster, shot.Attack, now, contact.Multiplier)
+                        ? ProjectileHitResult.Hit : ProjectileHitResult.Miss;
+                }
+            return ProjectileHitResult.Miss;
+        }
+        if (conn.PlayerLife == 0 || InGracePeriod(conn)) return ProjectileHitResult.Miss;
         var outcome = CommitHostilePlayerHitLocked(session, contact, shot);
         if (outcome is null) return ProjectileHitResult.Miss;
         session.World(shot.MonsterId, outcome.HitPacket, $"0x01af monster 0x{shot.MonsterId:x} projectile hit on the player ({shot.Label})");
@@ -162,7 +174,7 @@ public static partial class Game
         double now = Math.Max(contact.At / (double)ProjectileRuntime.QuantaPerSecond, conn.Clock.Elapsed.TotalSeconds);
         var here = conn.Walk.Position(now);
         var from = ((int)Math.Round(contact.Position.X), (int)Math.Round(contact.Position.Y));
-        return CommitMonsterHitLocked(session.remote, conn, shot.MonsterId, shot.Monster, shot.Attack, now, here, from,
+        return CommitMonsterHitLocked(session.remote, conn, shot.MonsterId, shot.Monster, shot.Attack with { Damage = shot.Attack.Damage.Scale(contact.Multiplier) }, now, here, from,
             checkRange: false, sequence: shot.Sequence);
     }
 }
@@ -172,6 +184,7 @@ public static partial class Game
 /// the flight reaches the player, or, for a mortar, when it lands on them.</summary>
 public sealed record HostileProjectileOffense(uint MonsterId, SpawnedMonster Monster, MonsterAttack Attack, int Action, string Label)
 {
+    public double MinionDamageFactor { get; init; } = 1;
     /// <summary>The action that released this shot, retained for the client's hit lookup (0x141e977f0).</summary>
     public ushort Sequence { get; init; } = Game.MonsterActionSequence;
     /// <summary>The rig clips the object needs to be seen (Game.MonsterProjectilePresentation).</summary>

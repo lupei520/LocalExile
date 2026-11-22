@@ -4,6 +4,7 @@ using System.Text.Json;
 using GameServer.Data.Ggpk;
 using GameServer.Data.Terrain.Generation;
 using GameServer.Core;
+using LeagueCategory = GameServer.Core.World.LeagueCategory;
 
 /// <summary>Server-side level generation (GameServer.Data/Terrain/Generation, Agents/docs/re/011-level-generation.md):
 /// for an area the port reproduces 1:1, the Gateway generates the layout itself from the seed instead of reading the
@@ -33,6 +34,9 @@ public static class ServerLevels
         /// <summary>The Labyrinth's objects its tiles place (server-only, as the room lines): the ElegantHouse doorways'
         /// roller traps, the abyss edges' blades, the smashable and hidden walls, the statues that wake.</summary>
         public IReadOnlyList<PlacedTileObject> TileLabyrinthObjects { get; init; } = [];
+        /// <summary>The lore interactables its tiles place (<c>Metadata/NPC/Info/</c>: Weathered Carvings, Arteri's
+        /// Letter, Library books, Stained Glass Windows, Kaom's Carvings, Victario's Graffiti).</summary>
+        public IReadOnlyList<PlacedTileObject> TileLoreObjects { get; init; } = [];
         /// <summary>The server objects of the placed rooms and the objects their point lists name (AreaObjects.RoomObjects):
         /// the quest engine's places for room objects data/room-points.json does not keep (QuestObjectTypes.AreaPlacements).</summary>
         public IReadOnlyList<PlacedTileObject> RoomObjects { get; init; } = [];
@@ -43,11 +47,17 @@ public static class ServerLevels
         public long Milliseconds { get; init; }
         /// <summary>The generator's subgraph records with their placed rooms (each room's graph node descriptions).</summary>
         public IReadOnlyList<DoodadRecord> Records { get; init; } = [];
+        /// <summary>The cell rectangles (x0, y0, x1, y1; end exclusive) of the records an ExtraTerrainFeatures row added
+        /// as a sub-area (<see cref="DoodadRecord.FeatureWorldArea"/>, the Sacred Grove beside a map).</summary>
+        public IReadOnlyList<(int X0, int Y0, int X1, int Y1)> FeatureAreas { get; init; } = [];
         /// <summary>Every area transition object of the layout with its role from its room's graph node
         /// (<see cref="AreaExits"/>): what <see cref="AreaTransitionCatalog"/> creates.</summary>
         public IReadOnlyList<PlacedExit> Exits { get; init; } = [];
         /// <summary>Where each "entranceN" of the layout is (an arrival point, also for one-way entrances).</summary>
         public IReadOnlyList<EntrancePoint> Entrances { get; init; } = [];
+        /// <summary>Where the player arrives when a terrain plugin marks a start room (<see cref="AreaObjects.Start"/>);
+        /// null for every other area.</summary>
+        public (int X, int Y, float Angle)? Start { get; init; }
     }
 
     static readonly bool Enabled = Environment.GetEnvironmentVariable("Game_SERVER_LEVELS") != "0";
@@ -78,6 +88,20 @@ public static class ServerLevels
     // WorldAreas level 71, chateau_2.dgr at a tier-16 map's 83). Lookups without a level (monster packs, heights,
     // projectiles) get that generation. Never trimmed: one entry per map instance opened.
     static readonly ConcurrentDictionary<(string Area, uint Seed), int> PlayedLevels = new();
+    // The area stats an (area, seed) is played with (0x1d's first list, 1-based Stats ids; InstanceEvents.AreaStats): the
+    // generator's extra terrain feature roll reads them as the client's does, so the level is generated with the same list.
+    // Part of the cache key (StatsKey): two instances of one (area, seed) with other stats are other levels.
+    static readonly ConcurrentDictionary<(string Area, uint Seed), IReadOnlyDictionary<uint, int>> PlayedStats = new();
+    // A seed's rules cannot change after any client has received it. Reserve distinct seeds for conflicting rules.
+    // The league category an (area, seed) is played in (0x1d +0x28, InstanceEvents.LeagueCategory): the client picks the
+    // topology by it (the Deepwater variants of The Coast at 59), so the level is generated with the same. Part of the cache
+    // key (StatsKey) when it is not 60.
+    static readonly ConcurrentDictionary<(string Area, uint Seed), int> PlayedCategories = new();
+    // The terrain plugin states an (area, seed) is played with (0x1d extra data, InstanceEvents.TerrainPluginStates): the
+    // client's plugin builds its part of the level from them. Part of the cache key (StatsKey).
+    static readonly ConcurrentDictionary<(string Area, uint Seed), IReadOnlyDictionary<ushort, byte[]>> PlayedPluginStates = new();
+    static readonly ConcurrentDictionary<(string Area, uint Seed), string> PlayedStatsKeys = new();
+    static readonly Dictionary<(string Area, uint Seed), (int Level, string Stats, int Category, string States)> PlayedContexts = new();
     static readonly ConcurrentDictionary<uint, byte[]> DelveTerrains = new();
 
     public static byte[]? DelveTerrain(uint seed) => DelveTerrains.GetValueOrDefault(seed);
@@ -98,11 +122,68 @@ public static class ServerLevels
     }
 
     /// <summary>The exception of a failed generation of (area, seed), while it is among the last ones asked for.</summary>
-    public static string? Error(string areaId, uint seed) => Errors.GetValueOrDefault((CacheArea(areaId, LabyrinthDay.NodeFor(areaId, seed)), seed, LevelOf(areaId, seed, 0)));
+    public static string? Error(string areaId, uint seed) =>
+        Errors.GetValueOrDefault((CacheArea(areaId, LabyrinthDay.NodeFor(areaId, seed)) + StatsKey(areaId, seed), seed, LevelOf(areaId, seed, 0)));
 
     /// <summary>The cache's area key: a Labyrinth room played in today's layout is generated with its labyrinth node
     /// (LabyrinthDay), so the day's seed is part of it and a new day generates the room again.</summary>
     static string CacheArea(string areaId, LabyrinthNodeKey? node) => node is null ? areaId : $"{areaId}@lab{node.Seed}";
+
+    /// <summary>The cache key's part for the area stats, league category and terrain plugin states (area, seed) is
+    /// played with: precomputed when the seed is reserved or updated so <see cref="For(string, uint, int)"/> does not
+    /// re-sort stats or re-hash plugin states on every lookup.</summary>
+    static string StatsKey(string areaId, uint seed) => PlayedStatsKeys.GetValueOrDefault((areaId, seed), "");
+
+    static string FormatStatsKey(string statsKey, int category, string statesKey) =>
+        (statsKey.Length > 0 ? "#" + statsKey : "")
+        + (category != LeagueCategory.None ? $"@c{category}" : "")
+        + (statesKey.Length > 0 ? "~p" + statesKey : "");
+
+    static void StoreStatsKey(string areaId, uint seed, string fullKey)
+    {
+        if (fullKey.Length > 0) PlayedStatsKeys[(areaId, seed)] = fullKey;
+        else PlayedStatsKeys.TryRemove((areaId, seed), out _);
+    }
+
+    /// <summary>The terrain plugin states (area, seed) is played with, null for none.</summary>
+    public static IReadOnlyDictionary<ushort, byte[]>? PluginStatesOf(string areaId, uint seed) =>
+        PlayedPluginStates.TryGetValue((areaId, seed), out var states) && states.Count > 0 ? states : null;
+
+    // A short stable key of the states: the first 8 hex digits of SHA-256 over "id:hex;" per plugin, in id order.
+    static string StatesKey(IReadOnlyDictionary<ushort, byte[]>? states) => states is not { Count: > 0 } ? "" :
+        Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.ASCII.GetBytes(
+            string.Concat(states.OrderBy(p => p.Key).Select(p => $"{p.Key}:{Convert.ToHexString(p.Value)};")))))[..8];
+
+    /// <summary>(area, seed) is played without the terrain plugin states <see cref="PlayableSeed(string, uint, int, IReadOnlyDictionary{uint, int}?, int, IReadOnlyList{ValueTuple{ushort, byte[]}}?)"/>
+    /// recorded: 0x1d carries other extra data in their place, so the client builds the level without them.</summary>
+    public static void PlayWithoutPluginStates(string areaId, uint seed)
+    {
+        lock (Gate)
+        {
+            PlayedPluginStates.TryRemove((areaId, seed), out _);
+            if (PlayedContexts.TryGetValue((areaId, seed), out var played))
+            {
+                PlayedContexts[(areaId, seed)] = played with { States = "" };
+                StoreStatsKey(areaId, seed, FormatStatsKey(played.Stats, played.Category, ""));
+            }
+            else PlayedStatsKeys.TryRemove((areaId, seed), out _);
+        }
+    }
+
+    /// <summary>(area, seed) is played at <paramref name="areaLevel"/> (a module's AreaHeader.Level override):
+    /// updates the recorded level so <see cref="For(string, uint)"/> matches what 0x1d sends.</summary>
+    public static void PlayAtLevel(string areaId, uint seed, int areaLevel)
+    {
+        if (areaLevel <= 0) return;
+        lock (Gate)
+        {
+            PlayedLevels[(areaId, seed)] = areaLevel;
+            if (PlayedContexts.TryGetValue((areaId, seed), out var played))
+                PlayedContexts[(areaId, seed)] = played with { Level = areaLevel };
+        }
+    }
+
+    static int CategoryOf(string areaId, uint seed) => PlayedCategories.GetValueOrDefault((areaId, seed), LeagueCategory.None);
 
     /// <summary>The area level (area, seed) is generated at: <paramref name="areaLevel"/> when given (above 0), else the
     /// one it was played at (<see cref="PlayedLevels"/>), else its WorldAreas level (what the client takes for a 0x1d
@@ -171,7 +252,7 @@ public static class ServerLevels
         if (!IsSupported(areaId) && !(areaId == "Delve_Main" && DelveTerrains.ContainsKey(seed))) return null;
         int at = LevelOf(areaId, seed, areaLevel);
         var node = LabyrinthDay.NodeFor(areaId, seed);
-        var key = (CacheArea(areaId, node), seed, at);
+        var key = (CacheArea(areaId, node) + StatsKey(areaId, seed), seed, at);
         if (Known(key, out var known)) return known;
         lock (Gate)
         {
@@ -234,30 +315,60 @@ public static class ServerLevels
     public static uint PlayableSeed(string areaId, uint seed) => PlayableSeed(areaId, seed, 0);
 
     /// <inheritdoc cref="PlayableSeed(string, uint)"/>
-    public static uint PlayableSeed(string areaId, uint seed, int areaLevel)
-    {
-        seed = Playable(areaId, seed, areaLevel);
-        if (areaLevel > 0) PlayedLevels[(areaId, seed)] = areaLevel;
-        return seed;
-    }
+    public static uint PlayableSeed(string areaId, uint seed, int areaLevel) => PlayableSeed(areaId, seed, areaLevel, null);
 
-    static uint Playable(string areaId, uint seed, int areaLevel)
+    /// <inheritdoc cref="PlayableSeed(string, uint)"/>
+    /// <param name="stats">The area stats the instance is played with (0x1d's first list), which the generation reads; a
+    /// seed tried in place of one the port cannot generate is tried with them too.</param>
+    public static uint PlayableSeed(string areaId, uint seed, int areaLevel, IReadOnlyDictionary<uint, int>? stats) =>
+        PlayableSeed(areaId, seed, areaLevel, stats, LeagueCategory.None);
+
+    /// <inheritdoc cref="PlayableSeed(string, uint, int, IReadOnlyDictionary{uint, int}?)"/>
+    /// <param name="category">The league category the instance is played in (0x1d +0x28, 60 for none), which the
+    /// topology pick reads.</param>
+    public static uint PlayableSeed(string areaId, uint seed, int areaLevel, IReadOnlyDictionary<uint, int>? stats, int category) =>
+        PlayableSeed(areaId, seed, areaLevel, stats, category, null);
+
+    /// <inheritdoc cref="PlayableSeed(string, uint, int, IReadOnlyDictionary{uint, int}?, int)"/>
+    /// <param name="pluginStates">The terrain plugin states 0x1d's extra data sends (TerrainPlugins <c>__col1</c>, bytes),
+    /// which the area's plugin builds its part of the level from.</param>
+    public static uint PlayableSeed(string areaId, uint seed, int areaLevel, IReadOnlyDictionary<uint, int>? stats, int category,
+        IReadOnlyList<(ushort Plugin, byte[] State)>? pluginStates)
     {
-        if (AreaLayouts.Recording || Environment.GetEnvironmentVariable("Game_SEED") is { Length: > 0 }) return seed;
-        if (seed == 1)
+        category = LeagueCategory.Clamp(category);
+        var states = (pluginStates ?? []).ToDictionary(p => p.Plugin, p => p.State);
+        string statesKey = StatesKey(states);
+        lock (Gate)
         {
-            if (SeedInPlaceOfOne(areaId) is not { } inPlace) return seed;
-            Console.WriteLine($"[gateway] server levels: the client cannot generate {areaId} at seed 1; played at seed {inPlace}");
-            seed = inPlace;
-        }
-        if (!IsSupported(areaId) || For(areaId, seed, areaLevel) is not null) return seed;
-        foreach (uint other in Replacements(seed))
-            if (For(areaId, other, areaLevel) is not null)
+            var snapshot = stats is null ? new Dictionary<uint, int>()
+                : stats.Where(p => p.Value != 0).ToDictionary(p => p.Key, p => p.Value);
+            string statsKey = string.Join(",", snapshot.OrderBy(p => p.Key).Select(p => $"{p.Key}={p.Value}"));
+            int level = areaLevel > 0 ? areaLevel : AreaLevel(areaId);
+            bool exact = AreaLayouts.Recording || Environment.GetEnvironmentVariable("Game_SEED") is { Length: > 0 };
+            if (!exact && seed == 1 && SeedInPlaceOfOne(areaId) is { } seedOneReplacement) seed = seedOneReplacement;
+            uint Reserve(uint candidate)
             {
+                while (PlayedContexts.TryGetValue((areaId, candidate), out var prior) && prior != (level, statsKey, category, statesKey))
+                    candidate = Replacements(candidate).First();
+                PlayedContexts[(areaId, candidate)] = (level, statsKey, category, statesKey);
+                PlayedPluginStates[(areaId, candidate)] = states;
+                PlayedCategories[(areaId, candidate)] = category;
+                PlayedLevels[(areaId, candidate)] = level;
+                PlayedStats[(areaId, candidate)] = snapshot;
+                StoreStatsKey(areaId, candidate, FormatStatsKey(statsKey, category, statesKey));
+                return candidate;
+            }
+            seed = Reserve(seed);
+            if (exact || !IsSupported(areaId) || For(areaId, seed, level) is not null) return seed;
+            foreach (uint replacement in Replacements(seed))
+            {
+                uint other = Reserve(replacement);
+                if (For(areaId, other, level) is null) continue;
                 Console.WriteLine($"[gateway] server levels: {areaId} seed {seed} not generated; played at seed {other}");
                 return other;
             }
-        return seed;
+            return seed;
+        }
     }
 
     /// <summary>The seeds tried in place of one the port cannot generate, in order (1 … int.MaxValue, as Auth's).</summary>
@@ -282,8 +393,12 @@ public static class ServerLevels
         {
             var files = Files();
             var area = AreaInfo.Load(Read, areaId, areaLevel);
-            var result = LevelGenerator.Generate(files, area, seed, labyrinthNode: node,
-                delveTerrain: areaId == "Delve_Main" ? DelveTerrain(seed) : null);
+            if (PlayedStats.TryGetValue((areaId, seed), out var played) && played.Count > 0)
+                area = area with { Stats = played.ToDictionary(s => (int)s.Key, s => s.Value) };
+            int category = CategoryOf(areaId, seed);
+            var pluginStates = PluginStatesOf(areaId, seed);
+            var result = LevelGenerator.Generate(files, area, seed, topologyVariant: category, labyrinthNode: node,
+                delveTerrain: areaId == "Delve_Main" ? DelveTerrain(seed) : null, pluginStates: pluginStates);
             var walk = Walkability.Build(result.Grid, t => files.Walk(t.Path));
             // The doodad stage stamps the doodads' collision into the grids (re/011 §6c).
             var doodads = new DoodadStage(files, result.Random, result.Grid, walk, []);
@@ -295,27 +410,30 @@ public static class ServerLevels
             var exits = AreaExits.Resolve(files, result, (x, y) => WithinReach(walk.Walk, walk.Width, walk.Height, x, y, 13));
             // A room's waypoint line when no tile places one (The Ledge).
             if (!objects.Any(o => o.Type == GameServer.Core.Protocol.Instance.WaypointObject.MetadataPath)) objects.AddRange(AreaObjects.RoomWaypoints(result));
-            Console.WriteLine($"[gateway] server levels: generated {areaId} seed {seed} level {areaLevel}{(node is null ? "" : $" labyrinth node {node.Row} of day {node.Seed}")} ({walk.Width}x{walk.Height} cells, " +
-                $"{objects.Count} tile object(s), {doodads.Placed.Count} doodads) in {clock.ElapsedMilliseconds} ms");
+            var start = AreaObjects.Start(result);
+            Console.WriteLine($"[gateway] server levels: generated {areaId} seed {seed} level {areaLevel}{(node is null ? "" : $" labyrinth node {node.Row} of day {node.Seed}")}{(area.Stats is { Count: > 0 } s ? $" with {s.Count} area stat(s)" : "")}{(category == LeagueCategory.None ? "" : $" league category {category}")}{(pluginStates is null ? "" : $" with {pluginStates.Count} terrain plugin state(s)")} ({walk.Width}x{walk.Height} cells, " +
+                $"{objects.Count} tile object(s), {doodads.Placed.Count} doodads){(start is { } st ? $", start ({st.X}, {st.Y})" : "")}, tile hash {result.Grid.Hash()}, in {clock.ElapsedMilliseconds} ms");
             ConnectionPerformance.Server("LevelGen", clock.Elapsed, areaId);
             var roomLinks = new List<PlacedLink>();
             return new Level(walk.Width, walk.Height, walk.Walk, heights, objects, doodads.Placed, AreaObjects.Rooms(result),
                 AreaObjects.QuestObjects(files, result), walk.Projectile)
             {
                 TileHash = result.Grid.Hash(), Milliseconds = clock.ElapsedMilliseconds, Records = result.Records,
-                Exits = exits.Exits, Entrances = exits.Entrances,
+                Exits = exits.Exits, Entrances = exits.Entrances, Start = start,
                 TileQuestObjects = AreaObjects.TileObjects(files, result, QuestObjectTypes.IsTileQuestObject),
                 TileLabyrinthObjects = AreaObjects.TileObjects(files, result, t => t.StartsWith("Metadata/Terrain/Labyrinth/", StringComparison.Ordinal)
                     || t.StartsWith(LabyrinthTrials.StatueFolder, StringComparison.Ordinal)),
+                TileLoreObjects = AreaObjects.TileObjects(files, result, t => t.StartsWith("Metadata/NPC/Info/", StringComparison.OrdinalIgnoreCase)),
                 RoomObjects = AreaObjects.RoomObjects(result, points: true, links: roomLinks),
                 RoomLinks = roomLinks,
                 PackRooms = AreaPopulation.PackRooms(result.Records),
+                FeatureAreas = [.. result.Records.Where(r => r.FeatureWorldArea >= 0).Select(r => (r.X * 23, r.Y * 23, (r.X + r.W) * 23, (r.Y + r.H) * 23))],
             };
         }
         catch (Exception ex)
         {
             Console.WriteLine($"[gateway] server levels: {areaId} seed {seed} level {areaLevel} not generated ({ex.GetType().Name}: {ex.Message.Split('\n')[0]})");
-            Errors[(CacheArea(areaId, node), seed, areaLevel)] = ex.ToString();
+            Errors[(CacheArea(areaId, node) + StatsKey(areaId, seed), seed, areaLevel)] = ex.ToString();
             return null;
         }
     }

@@ -7,7 +7,11 @@ using GameServer.Core;
 public sealed class GemSupports(string folder = "data")
 {
     public sealed record Effect(int Row, string Id, bool Support, int[] Allowed, int[] Excluded, int[] Added,
-        int[] Types, int[] MinionTypes, int[] Weapons, int? Regular, bool CannotBeSupported, bool IgnoreMinions);
+        int[] Types, int[] MinionTypes, int[] Weapons, int? Regular, bool CannotBeSupported, bool IgnoreMinions,
+        bool SupportsGemsOnly)
+    {
+        public int[] AddedMinionTypes { get; init; } = [];
+    }
     public sealed record Candidate(int Effect, int Level, int Quality, int Socket);
     public sealed record Applied(Candidate Gem, Effect Effect, uint PerLevel, int CostMultiplier,
         IReadOnlyList<(uint Key, int Value)> Stats);
@@ -51,8 +55,39 @@ public sealed class GemSupports(string folder = "data")
                 if (grants.Length == 1 && levelStats.Length == 1) level = itemMod.Values[levelStats[0].Index];
                 if (level > 0) yield return new(grant.Effect, level, 0, source++);
             }
+            // Forbidden Shako: the mod rolls which support it grants ("Socketed Gems are Supported by Level {0} {1}",
+            // display_indexable_support): local_random_support_gem_index[_1] is an IndexableSupportGems Index, and the
+            // local_random_support_gem_level stat with the same suffix its level.
+            for (int i = 0; i < mod.Stats.Count && i < itemMod.Values.Count; i++)
+            {
+                if (!mod.Stats[i].Id.StartsWith(RandomSupportIndex, StringComparison.Ordinal)) continue;
+                string levelStat = RandomSupportLevel + mod.Stats[i].Id[RandomSupportIndex.Length..];
+                int at = Enumerable.Range(0, Math.Min(mod.Stats.Count, itemMod.Values.Count))
+                    .FirstOrDefault(j => mod.Stats[j].Id == levelStat, -1);
+                if (at >= 0 && itemMod.Values[at] > 0 && RandomSupportEffect(itemMod.Values[i]) is int effect)
+                    yield return new(effect, itemMod.Values[at], 0, source++);
+            }
         }
     }
+
+    const string RandomSupportIndex = "local_random_support_gem_index", RandomSupportLevel = "local_random_support_gem_level";
+
+    /// <summary>The support an IndexableSupportGems Index names: its SkillGems row's first GemVariants entry's
+    /// GrantedEffect (the normal gem's support effect), or null for an index the table does not have.</summary>
+    public int? RandomSupportEffect(int index) => _indexable.Value.TryGetValue(index, out int effect) ? effect : null;
+
+    readonly Lazy<Dictionary<int, int>> _indexable = new(() =>
+    {
+        var gems = Read("SkillGems");
+        var effects = Read("GemEffects");
+        var result = new Dictionary<int, int>();
+        foreach (var row in Read("IndexableSupportGems"))
+            if (row.IntOrNull("Index") is int index && row.IntOrNull("SupportGem") is int gem and >= 0 && gem < gems.Count
+                && gems[gem].Ints("GemVariants").FirstOrDefault(-1) is int variant and >= 0 && variant < effects.Count
+                && effects[variant].IntOrNull("GrantedEffect") is int effect and >= 0)
+                result.TryAdd(index, effect);
+        return result;
+    });
 
     // ActiveSkillType expressions are postfix; remaining terms are implicitly ORed (legacy table format).
     public static bool Matches(IReadOnlyList<int> expression, IReadOnlySet<int> types, bool empty)
@@ -74,11 +109,17 @@ public sealed class GemSupports(string folder = "data")
     }
 
     public IReadOnlyList<Applied> Resolve(int active, IEnumerable<Candidate> candidates, SkillCatalog skills,
-        int? weaponClass = null, int activeLevel = 1)
+        int? weaponClass = null, int activeLevel = 1, bool sourceIsGem = true) =>
+        Resolve(active, candidates, skills, weaponClass, activeLevel, sourceIsGem, allOneHandMelee: false);
+
+    internal IReadOnlyList<Applied> Resolve(int active, IEnumerable<Candidate> candidates, SkillCatalog skills,
+        int? weaponClass, int activeLevel, bool sourceIsGem, bool allOneHandMelee)
     {
         if (Of(active) is not { Support: false, CannotBeSupported: false } target) return [];
         var types = target.Types.ToHashSet();
-        var all = candidates.Where(c => Of(c.Effect) is { Support: true })
+        var minionTypes = target.MinionTypes.ToHashSet();
+        var all = candidates.Where(c => Of(c.Effect) is { Support: true } support
+                && (sourceIsGem || !support.SupportsGemsOnly))
             .Where(c => Of(c.Effect)?.Id != "SupportCastWhenDamageTaken"
                 || skills.PlayerLevelReq(active, activeLevel) <= skills.PlayerLevelReq(c.Effect, c.Level))
             .Select(c => (Gem: c, Effect: Of(c.Effect)!))
@@ -91,12 +132,15 @@ public sealed class GemSupports(string folder = "data")
         {
             changed = false;
             foreach (var c in all)
-                if (Compatible(c.Effect, types, target.MinionTypes, weaponClass))
+                if (CompatibleTypes(c.Effect, types, minionTypes, weaponClass, allOneHandMelee))
+                {
                     foreach (int t in c.Effect.Added) changed |= types.Add(t);
+                    foreach (int t in c.Effect.AddedMinionTypes) changed |= minionTypes.Add(t);
+                }
         } while (changed);
         var result = new List<Applied>();
         foreach (var c in all.OrderBy(c => c.Gem.Socket))
-            if (Compatible(c.Effect, types, target.MinionTypes, weaponClass)
+            if (CompatibleTypes(c.Effect, types, minionTypes, weaponClass, allOneHandMelee)
                 && Level(c.Gem.Effect, c.Gem.Level) is { } level)
                 result.Add(new(c.Gem, c.Effect, level.Row, level.Cost,
                     skills.EffectStats(c.Gem.Effect, c.Gem.Level, c.Gem.Quality)));
@@ -113,10 +157,14 @@ public sealed class GemSupports(string folder = "data")
     /// <summary>The game's support eligibility: the skill types (or its minions') must satisfy the support's allowed
     /// expression, must not match its excluded one, and the weapon restriction must fit.</summary>
     public static bool Compatible(Effect support, IReadOnlySet<int> types, int[] minionTypes, int? weapon) =>
-        (Matches(support.Allowed, types, true) || !support.IgnoreMinions && minionTypes.Length > 0
-            && Matches(support.Allowed, minionTypes.ToHashSet(), false))
+        CompatibleTypes(support, types, minionTypes.ToHashSet(), weapon);
+
+    static bool CompatibleTypes(Effect support, IReadOnlySet<int> types, IReadOnlySet<int> minionTypes, int? weapon,
+        bool allOneHandMelee = false) =>
+        (Matches(support.Allowed, types, true) || !support.IgnoreMinions && minionTypes.Count > 0
+            && Matches(support.Allowed, minionTypes, false))
         && !Matches(support.Excluded, types, false)
-        && (support.Weapons.Length == 0 || weapon is int row && support.Weapons.Contains(row));
+        && WeaponIdentity.Allows(support.Weapons, weapon, allOneHandMelee);
 
     (uint Row, int Cost, int Speed)? Level(int effect, int level)
     {
@@ -150,7 +198,7 @@ public sealed class GemSupports(string folder = "data")
                 Ints(r, "AllowedActiveSkillTypes"), Ints(r, "ExcludedActiveSkillTypes"), Ints(r, "AddedActiveSkillTypes"),
                 Ints(skill, "ActiveSkillTypes"), Ints(skill, "MinionActiveSkillTypes"), Ints(r, "SupportWeaponRestrictions"),
                 r.IntOrNull("RegularVariant"),
-                r.Bool("CannotBeSupported"), r.Bool("IgnoreMinionTypes"));
+                r.Bool("CannotBeSupported"), r.Bool("IgnoreMinionTypes"), r.Bool("SupportsGemsOnly")) { AddedMinionTypes = Ints(r, "AddedMinionActiveSkillTypes") };
         }).ToArray();
     }
 

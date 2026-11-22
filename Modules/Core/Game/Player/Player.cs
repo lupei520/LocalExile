@@ -10,8 +10,7 @@ public static partial class Game
     /// <summary>Whether a stash tab goes out on area entry, so shop prices see the currency in it: a currency or grid tab
     /// (the only ones that hold shop currency) with currency (class StackableCurrency) in it.</summary>
     public static bool PreloadsForPrices(byte? tabType, IEnumerable<InventoryItem> inside, ItemCatalog catalog) =>
-        tabType is byte type && (type == StashRules.Currency || StashRules.IsGrid(type))
-        && inside.Any(i => catalog.ByHash(i.Item.TypeHash)?.Class == "StackableCurrency");
+        StashRules.PreloadsForPrices(tabType, inside, catalog);
 
     // The characters in god mode, by name, for the Gateway's lifetime: every area is a new connection, so without this an
     // area change or a relog silently ended /god.
@@ -32,34 +31,70 @@ public static partial class Game
     public static IReadOnlyList<AuraCatalog.Aura> RestoreRememberedAuras(ClientState conn, IEnumerable<string> saved)
     {
         if (conn.Closed || conn.LeavingArea || conn.RageRetired || InTown(conn)) return [];
-        var wanted = saved.Select(AuraCatalog.Family).ToHashSet(StringComparer.Ordinal);
-        conn.Stance = CharacterSaves.Remembered(CharacterName(conn)).Stance == "Sand" ? "Sand" : "Blood";
+        string[] savedList = [.. saved];
+        var wanted = savedList.Select(AuraCatalog.Family).ToHashSet(StringComparer.Ordinal);
+        var wantedStanceFamilies = savedList.Where(StanceCatalog.IsSource)
+            .Select(StanceCatalog.SourceFamily).ToHashSet(StringComparer.Ordinal);
+        var savedStance = CharacterSaves.Remembered(CharacterName(conn)).Stance;
+        conn.Stance = StanceCatalog.RestoredSelection(savedStance, savedList);
         wanted.ExceptWith(conn.Auras.Values.Select(a => AuraCatalog.Family(a.EffectId)));
         if (wanted.Count == 0) return [];
         var candidates = new List<AuraCatalog.Aura>();
+        var sourceFamilies = new HashSet<string>(StringComparer.Ordinal);
         foreach (var gem in GemSkillEffects(conn))
-            if (SkillsFor(conn).EffectId(gem.Effect) is { } effect && wanted.Contains(AuraCatalog.Family(effect)) && AuraCatalog.Supported(effect)
-                && !conn.Auras.Values.Any(a => AuraCatalog.Family(a.EffectId) == AuraCatalog.Family(effect))
-                && GemSkillInstanceDisabled(conn, gem.Effect, gem.Id) is null
-                && !OwnAuraSkillRestricted(conn, gem.Effect, gem.Id)
-                && SupportedReservation(conn, gem.Id) is { } reservation)
+        {
+            if (SkillsFor(conn).EffectId(gem.Effect) is not { } effect) continue;
+            bool stanceSource = StanceCatalog.IsSource(effect);
+            string family = stanceSource ? StanceCatalog.SourceFamily(effect) : AuraCatalog.Family(effect);
+            bool requested = stanceSource ? wantedStanceFamilies.Contains(family)
+                : wanted.Contains(family) && AuraCatalog.Supported(effect);
+            if (!requested) continue;
+            if (AuraCatalog.IsAspect(effect) && conn.Auras.Values.Any(a => AuraCatalog.IsAspect(a.EffectId))) continue;
+            bool owned = stanceSource
+                ? conn.Auras.Values.Any(a => StanceCatalog.SourceFamily(a.EffectId) == family)
+                : conn.Auras.Values.Any(a => AuraCatalog.Family(a.EffectId) == family);
+            if (owned || GemSkillInstanceDisabled(conn, gem.Effect, gem.Id) is not null
+                || OwnAuraSkillRestricted(conn, gem.Effect, gem.Id)
+                || SupportedReservationCost(conn, gem.Id) is not { } reservation) continue;
+            if (stanceSource && !sourceFamilies.Add(family)) continue;
             {
+                string selected = StanceCatalog.IsSource(effect)
+                    ? conn.Stance : effect;
                 var supported = SupportedSkill(conn, gem.Id);
                 var (supportEffect, affectsSelf) = AuraSupport(conn, gem.Id);
                 var context = ReservationContext(conn, gem.Id);
-                string? stance = AuraCatalog.IsStance(effect) ? conn.Stance : null;
-                candidates.Add(new(gem.Id, gem.Effect, effect, gem.Name, conn.NextBuff++, AuraCatalog.BuffRow(effect, stance),
-                    reservation.Flat, reservation.Percent, supported.Level, supported.Quality,
-                    SourceBuff: OwnAuraRestriction.IsAura(supported.Stats) ? conn.NextBuff++ : null,
+                string? stance = StanceCatalog.IsSource(effect) || AuraCatalog.IsStance(effect) ? conn.Stance : null;
+                string effectId = StanceCatalog.IsSource(effect)
+                    ? StanceCatalog.RuntimeEffectId(effect, conn.Stance) : selected;
+                bool hasSource = OwnAuraRestriction.IsAura(supported.Stats);
+                var (artVariation, hideVisual, sourceVisual, buffVisual) =
+                    ReservationCosmeticVisualsForGem(conn, gem.Gem, effectId, hasSource);
+                var candidate = new AuraCatalog.Aura(gem.Id, gem.Effect, effectId, gem.Name, conn.NextBuff++,
+                    AuraCatalog.BuffRow(effectId, stance),
+                    reservation.ManaFlat, reservation.ManaPercent,
+                    LifeFlat: reservation.LifeFlat, LifePercent: reservation.LifePercent,
+                    Level: supported.Level, Quality: supported.Quality,
+                    SourceBuff: hasSource ? conn.NextBuff++ : null,
+                    WornGrant: supported.WornGrant, SkillStats: [.. supported.Stats.Select(kv => (kv.Key, kv.Value))],
                     SupportEffectPct: supportEffect, AffectsSelf: affectsSelf, Stance: stance,
-                    ReservesLife: context.Life, ReservationEfficiencyPct: context.Efficiency));
+                    ReservesLife: context.Life, ReservationEfficiencyPct: context.Efficiency,
+                    IsHerald: IsHeraldAura(effectId),
+                    ArtVariation: artVariation, HideVisual: hideVisual, SourceVisual: sourceVisual, BuffVisual: buffVisual);
+                candidates.Add(stanceSource ? candidate with { StanceOwner = new object() } : candidate);
             }
+        }
+        var savedAdmissions = savedList.Select(id => StanceCatalog.IsSource(id)
+            ? StanceCatalog.RuntimeEffectId(id, conn.Stance) : id).ToArray();
+        var admitted = AuraCatalog.Restore(savedAdmissions, candidates, conn.Pools, InTown(conn));
         var restored = new List<AuraCatalog.Aura>();
-        foreach (var aura in AuraCatalog.Restore(saved, candidates, conn.Pools, InTown(conn)))
+        foreach (var aura in admitted)
         {
             conn.Auras[aura.SkillId] = aura;
             if (!ReservationBudgetFits(conn))
+            {
                 conn.Auras.Remove(aura.SkillId);
+                EndReservationRuntimeLocked(conn, aura);
+            }
             else restored.Add(aura);
         }
         if (restored.Count > 0)
@@ -67,9 +102,15 @@ public static partial class Game
             conn.AuraStatsDirty = true;
             conn.Pools = PoolsFor(conn, conn.Pools.Level);
             conn.ApplyMovementSpeed();
-            conn.PlayerMana = Math.Min(conn.PlayerMana,
-                (uint)UnreservedMana(conn));
-            conn.PlayerLife = Math.Min(conn.PlayerLife, conn.PlayerUnreservedLife);
+            // Restoration is a bulk admission: suspend over-capacity auras while retaining their intent.
+            RepriceOwnAuras(conn, out bool poolsRebuilt);
+            if (poolsRebuilt)
+            {
+                conn.ApplyMovementSpeed();
+            }
+            restored = [.. restored.Where(aura => conn.Auras.ContainsKey(aura.SkillId))];
+            conn.PlayerMana = Math.Min(conn.PlayerMana, (uint)UnreservedMana(conn));
+            conn.PlayerLife = LifeReservation.Clamp(conn.PlayerLife, LifeReservationOf(conn));
             Console.WriteLine($"[gateway] {CharacterName(conn)}: restored saved auras: {string.Join(", ", restored.Select(a => a.EffectId))}");
         }
         return restored;
@@ -86,6 +127,12 @@ public static partial class Game
     public static async Task PlayerEnteredArea(string remote, NetworkStream stream, ConnectionCiphers ciphers, ClientState conn)
     {
         conn.PlayerSent = true;
+        if (conn.Layout.Hash == StashCatalog.MenagerieHub)
+        {
+            bool visited;
+            lock (conn.Monsters) visited = conn.LeagueQuestFlags.Contains(Quests.League.VisitedMenagerie);
+            if (!visited) await SetLeagueQuestFlags(remote, stream, ciphers, conn, [Quests.League.VisitedMenagerie]);
+        }
         await StartGracePeriod(remote, stream, ciphers, conn);
         await Send(remote, stream, ciphers, [], "0x01c1 passive buffs (entering the area)", atGate: () => PassiveBuffAuras.Presentation(conn));
     }
@@ -127,6 +174,7 @@ public static partial class Game
             ended = [.. conn.Auras.Values];
             petrifiedEnded = conn.PetrifiedBlood.Active || conn.PetrifiedBlood.PresentedBuff != 0;
             conn.Auras.Clear();
+            ReconcileStanceSelectionLocked(conn, persist: true);
             conn.PetrifiedBlood.Clear();
             conn.LeechDisplay.Clear();
             conn.Lifetap.Clear();
@@ -142,11 +190,12 @@ public static partial class Game
         }
     }
 
-    public static Task PlayerDied(string remote, NetworkStream stream, ConnectionCiphers ciphers, ClientState conn, string label) =>
-        PlayerDiedAtEpoch(remote, stream, ciphers, conn, label);
+    public static Task PlayerDied(string remote, NetworkStream stream, ConnectionCiphers ciphers, ClientState conn, string label,
+        byte deathKind = InstanceProtocol.DeathKindNormal) =>
+        PlayerDiedAtEpoch(remote, stream, ciphers, conn, label, deathKind: deathKind);
 
     public static async Task PlayerDiedAtEpoch(string remote, NetworkStream stream, ConnectionCiphers ciphers, ClientState conn,
-        string label, int? expectedEpoch = null)
+        string label, int? expectedEpoch = null, byte deathKind = InstanceProtocol.DeathKindNormal)
     {
         int deathEpoch;
         lock (conn.Monsters)
@@ -166,6 +215,8 @@ public static partial class Game
             // that held it ends here rather than staying set for the respawned client to keep holding (the loop merely
             // returns on the zero life, so nothing else clears ChannelSkill).
             WinterOrbRetire(conn);
+            SnipeRetire(conn);
+            MirageWarriorsRetire(conn);
             conn.RetireOwnedCombat();
             conn.ChannelSkill = 0;
             conn.ChannelGeneration++;
@@ -173,6 +224,7 @@ public static partial class Game
             conn.ChannelMovement = default;
             ChargesOnDeath(conn);
             ClearBloodChargesOnDeath(conn);
+            VaalAuraStates.Remove(conn); // CancelOnDeath: it cannot return after resurrection.
             ClearAntiquarianOnDeath(conn);
             conn.StrikeLocations.Clear();   // skill_location_memory is CancelOnDeath
             conn.SpiritChieftains.End(conn.Clock.Elapsed.TotalSeconds);   // the chieftain minion dies with the player
@@ -187,17 +239,17 @@ public static partial class Game
         await SendVaalSouls(remote, stream, ciphers, conn);
         await SendRage(remote, stream, ciphers, conn);
         await EndAurasOnDeath(remote, stream, ciphers, conn);
-        await SendPlayerDeathPresentation(remote, stream, ciphers, conn, label, deathEpoch);
+        await SendPlayerDeathPresentation(remote, stream, ciphers, conn, label, deathEpoch, deathKind);
     }
 
     public static Task SendPlayerDeathPresentation(string remote, NetworkStream stream, ConnectionCiphers ciphers,
-        ClientState conn, string label, int deathEpoch) => SendWorldBatch(conn, [], admission =>
+        ClientState conn, string label, int deathEpoch, byte deathKind = InstanceProtocol.DeathKindNormal) => SendWorldBatch(conn, [], admission =>
     {
         lock (conn.Monsters)
         {
             if (conn.Closed || conn.LeavingArea || conn.PlayerLife != 0 || conn.IncomingHitEpoch != deathEpoch) return null;
             var records = new WorldRecordBuilder(conn, admission);
-            records.World(PlayerId, InstanceProtocol.LifeUpdate(PlayerId, 0, conn.PlayerReservedLife), label);
+            records.World(PlayerId, PlayerLifeUpdate(conn, deathKind), label);
             records.World(PlayerId, InstanceEntities.StatsUpdate(PlayerId, [(StatKeys.HideMiniLifeBar, 1)]));
             records.Immediate(InstanceProtocol.DeathScreen(DeathScreenFlags(conn)));
             return records.Build();
@@ -208,13 +260,47 @@ public static partial class Game
     {
         lock (conn.Monsters)
         {
-            EnsureOwnAuraPools(conn);
-            return Math.Min((int)conn.Pools.Mana, AuraCatalog.RequiredMana(conn.Pools, conn.Auras.Values)
-                + PetrifiedBlood.RequiredMana(conn.Pools, conn.PetrifiedBlood) + PlacedSkills.Reserved(conn.Pools, conn.Placed.All.Values, false));
+            EnsureReservationInputs(conn);
+            long reserved = (long)AuraCatalog.RequiredMana(conn.Pools, conn.Auras.Values)
+                + PetrifiedBlood.RequiredMana(conn.Pools, conn.PetrifiedBlood)
+                + PlacedSkills.Reserved(conn.Pools, conn.Placed.All.Values, false);
+            return (int)Math.Min((long)conn.Pools.Mana, Math.Min(int.MaxValue, reserved));
         }
     }
 
     public static int UnreservedMana(ClientState conn) => Math.Max(0, (int)conn.Pools.Mana - ReservedMana(conn));
+
+    // Pure preview for proposed or current aura sets. Never changes current Life or the advertised cap.
+    public static LifeReservation.Value LifeReservationFor(ClientState conn, IEnumerable<AuraCatalog.Aura> auras)
+        => LifeReservation.Of(conn.Pools, conn.QualifiedItemLifeReservationPercent, auras,
+            AdditionalLifeReservation(conn));
+
+    public static LifeReservation.Value LifeReservationOf(ClientState conn)
+    {
+        lock (conn.Monsters)
+        {
+            if (conn.StatSourcesCache is { } qualified)
+                PublishQualifiedItemLifeReservationPercent(conn, qualified.Key.QualifiedItemLifeReservationPercent);
+            int itemPercent = Stats.Key(LifeReservation.ItemPercentStat) is uint key && conn.PlayerStats.TryGetValue(key, out int valueOverride)
+                ? valueOverride : conn.QualifiedItemLifeReservationPercent;
+            var value = LifeReservation.Of(conn.Pools, itemPercent,
+                conn.Auras.Values, AdditionalLifeReservation(conn));
+            conn.PlayerLifeCap = value.Unreserved;
+            // Authoritative resource paths reconcile the usable cap under the combat lock.
+            conn.PlayerLife = LifeReservation.Clamp(conn.PlayerLife, value);
+            return value;
+        }
+    }
+    public static int ReservedLife(ClientState conn) => LifeReservationOf(conn).Reserved;
+    public static uint LifeCap(ClientState conn) => (uint)LifeReservationOf(conn).Unreserved;
+
+    // Every player Life pool update carries the shared owner's reserved amount.
+    public static byte[] PlayerLifeUpdate(ClientState conn, byte deathKind = InstanceProtocol.DeathKindNormal)
+    {
+        lock (conn.Monsters)
+            return InstanceProtocol.LifeUpdate(PlayerId, conn.PlayerLife, conn.PlayerReservedLife,
+                u2c: conn.PlayerLife == 0 ? deathKind : InstanceProtocol.DeathKindNormal);
+    }
 
     // 0x1b1 for the mana pool: every update carries the reserved amount, or the client would clear it. The pool and the
     // reservation are read under one lock, so a packet never pairs a pool from before an aura toggle with the
@@ -252,7 +338,7 @@ public static partial class Game
         if (lifeCost > 0)
             await SendWorldRecord(remote, stream, ciphers, conn, PlayerId, [], log, atGate: () =>
             {
-                lock (conn.Monsters) return InstanceProtocol.LifeUpdate(PlayerId, conn.PlayerLife, conn.PlayerReservedLife);
+                lock (conn.Monsters) return PlayerLifeUpdate(conn);
             });
         await SendPlayerMana(remote, stream, ciphers, conn, log);
     }
@@ -303,7 +389,7 @@ public static partial class Game
                 // stayed below full after a cast, the server's last update being full with no rate).
                 bool active = conn.EnergyShield.Recharging || Get("keystone_eldritch_battery") != 0
                     && conn.EnergyShield.RechargeReady(conn.Clock.Elapsed.TotalSeconds, Get);
-                int rate = conn.PlayerLife == 0 || conn.TrapDegenPerSecond > 0 ? 0 : (int)Math.Round(
+                int rate = conn.PlayerLife == 0 || conn.TrapDegenPerSecond > 0 || conn.IncomingAilments.Bleeding(conn.Clock.Elapsed.TotalSeconds) ? 0 : (int)Math.Round(
                     EnergyShield.PredictionPerMinute(conn.Pools.EnergyShield, Get, active));
                 if (conn.SentEnergyShield == current && conn.SentRechargeActive == active && conn.SentEsRecoveryRate == rate)
                     return null;
@@ -329,9 +415,8 @@ public static partial class Game
     // cost is the whole Mana cost; fromEs the part of it Eldritch Battery pays from Energy Shield ("Spend Energy Shield
     // before Mana for Skill Mana Costs"), after the skill's own Energy Shield cost (es).
     static bool SkillCostLocked(ClientState conn, ushort skillId, IReadOnlyDictionary<uint, int> own, out uint cost, out int life,
-        out uint es, out uint fromEs, out Dictionary<uint, int> player)
+        out uint es, out uint fromEs, out Dictionary<uint, int> player, int costPercent = 100)
     {
-        int Own(string name) => Stats.Key(name) is uint key ? own.GetValueOrDefault(key) : 0;
         cost = 0;
         life = 0;
         es = 0;
@@ -341,34 +426,42 @@ public static partial class Game
             return false;
         player = SupportedStats(conn, skillId);
         cost = (uint)Math.Max(0, player.GetValueOrDefault(Stats.Key("mana_cost") ?? 0));
+        int Own(string name) => Stats.Key(name) is uint key ? own.GetValueOrDefault(key) : 0;
         int nativeLife = Math.Max(0, player.GetValueOrDefault(Stats.Key("life_cost") ?? 0));
         if (nativeLife > 0 && BloodCharges.Uses(Own))
             nativeLife = (int)Math.Min(int.MaxValue, Math.Round(nativeLife
                 * BloodCharges.More(Own(BloodCharges.CostPerCharge), conn.BloodCharges)));
-        // Inspiration: "Supported Skills have (25-42)% reduced Mana Cost".
-        int inspirationCost = Own("support_inspiration_mana_cost_+%_final");
-        if (cost > 0 && inspirationCost != 0)
-            cost = (uint)Math.Max(0, Math.Round(cost * Math.Max(0, 1 + inspirationCost / 100.0),
-                MidpointRounding.AwayFromZero));
         // Blood Magic (the keystone, or an item that grants it): every skill's Mana cost becomes a Life cost.
         // Lifetap Support's conversion and Petrified Blood's share do not stack on top of it, since the Mana cost
         // it would divide no longer exists.
-        bool bloodMagic = Stats.Key("keystone_blood_magic") is uint bloodKey && player.GetValueOrDefault(bloodKey) != 0;
-        if (bloodMagic)
-        {
-            life = (int)Math.Min(cost, int.MaxValue);
-            cost = 0;
-        }
-        else if (Lifetap.ConvertsCostToLife(own))
+        if (Lifetap.ConvertsCostToLife(own, player))
         {
             // Lifetap pays the whole cost as Life. Petrified Blood's share of a Mana cost that no longer exists is
             // therefore zero: the two conversions do not stack into 140%.
             life = (int)Math.Min(cost, int.MaxValue);
             cost = 0;
         }
-        else life = PetrifiedBlood.LifeCost(conn, (int)Math.Min(cost, int.MaxValue));
+        else
+        {
+            int lifeBasis = (int)Math.Min(cost, int.MaxValue);
+            if (conn.PetrifiedBlood.Active && Stats.Key(ItemChargeCosts.ManaEfficiency) is uint efficiency
+                && player.GetValueOrDefault(efficiency) != 0)
+            {
+                var costStats = player;
+                lifeBasis = ManaRecoveryRules.Cost(own.GetValueOrDefault(Stats.Key("mana_cost") ?? 0),
+                    name => Stats.Key(name) is uint key ? costStats.GetValueOrDefault(key) : 0,
+                    SkillsFor(conn).IsChannelled(SupportedSkill(conn, skillId).Effect), SkillCostMore(conn, own), applyManaEfficiency: false);
+            }
+            life = PetrifiedBlood.LifeCost(conn, lifeBasis);
+        }
         life = (int)Math.Min(int.MaxValue, (long)nativeLife + life);
         es = (uint)Math.Max(0, player.GetValueOrDefault(Stats.Key("es_cost") ?? 0));
+        if (costPercent != 100)
+        {
+            cost = (uint)((long)cost * costPercent / 100);
+            life = (int)((long)life * costPercent / 100);
+            es = (uint)((long)es * costPercent / 100);
+        }
         if (es > conn.EnergyShield.Current) return false;
         var paying = player;
         bool Has(string name) => Stats.Key(name) is uint key && paying.GetValueOrDefault(key) != 0;
@@ -391,14 +484,17 @@ public static partial class Game
     // Mana cost from what Energy Shield is left before Mana. False when the player lacks the pool it actually uses.
     // cost is what Mana paid, and only that is Mana spent (ManaSpentLocked: Ravenous Passion's Rage, recoup): the part
     // Energy Shield paid is not (a player's test, 2025: Indigon did not count it; no official statement found).
-    public static bool PayMana(ClientState conn, ushort skillId, out uint cost, out uint lifeCost)
+    public static bool PayMana(ClientState conn, ushort skillId, out uint cost, out uint lifeCost) =>
+        PayMana(conn, skillId, out cost, out lifeCost, 100);
+
+    static bool PayMana(ClientState conn, ushort skillId, out uint cost, out uint lifeCost, int costPercent)
     {
         var supported = SupportedSkill(conn, skillId);
         var own = supported.Stats;
         lifeCost = 0;
         lock (conn.Monsters)
         {
-            if (!SkillCostLocked(conn, skillId, own, out uint manaCost, out int life, out uint es, out uint fromEs, out var player))
+            if (!SkillCostLocked(conn, skillId, own, out uint manaCost, out int life, out uint es, out uint fromEs, out var player, costPercent))
             {
                 cost = 0;
                 return false;
@@ -417,10 +513,9 @@ public static partial class Game
             {
                 conn.PlayerLife -= (uint)life;
                 lifeCost = (uint)life;
-                Lifetap.Spend(conn, own, life, conn.Clock.Elapsed.TotalSeconds);
             }
             ManaSpentLocked(conn, cost, player);
-            SupportManaSpentLocked(conn, skillId, own, cost, conn.Clock.Elapsed.TotalSeconds);
+            ApplyPaidSupportCostsLocked(conn, skillId, own, cost, life);
             ConsumeCombatRush(conn, skillId, supported, conn.Clock.Elapsed.TotalSeconds);
             return true;
         }
@@ -433,8 +528,10 @@ public static partial class Game
         var player = CharacterPlayerStats(conn);
         int speed = CastSpeedPct(player);
         if (Stats.Key("base_cast_speed_+%") is uint k) speed += own.GetValueOrDefault(k);
+        speed += BrandCastSpeedBonusPct(conn, effect, player, own);
         speed = FinalCastSpeedPct(conn, MergeSkillStats(player, own), speed);
-        return SpellCastTiming.ForSkill(SkillsFor(conn), effect, speed);
+        return GolemStat(own, "base_spell_cast_time_ms_override") is int basis and > 0
+            ? SpellCastTiming.Calculate(basis, speed) : SpellCastTiming.ForSkill(SkillsFor(conn), effect, speed);
     }
 
     // A genuine spell's final server wait; native actions instead receive the unadjusted base milliseconds.
@@ -492,81 +589,350 @@ public static partial class Game
     // and carry the righteous_fire_aura buff (row 13). It ends at death or on leaving the area; casting it again does nothing.
     public static bool IsRighteousFire(int effect) => Skills.EffectId(effect) == "RighteousFire";
 
+    sealed record RighteousFireDetachRecord(uint Id, byte[] Packet, bool RemovesObject = false);
+    sealed record RighteousFireDetachPlan(RighteousFireState State, IReadOnlyList<RighteousFireDetachRecord> Packets);
+
+    // The committed owner identity and physical source lease, without an outgoing-work or supported-skill query.
+    private static bool RighteousFireOwnerCurrentLocked(ClientState conn, RighteousFireState rf) =>
+        ReferenceEquals(conn.RighteousFire, rf) && CurrentGameRules && !conn.Closed && !conn.LeavingArea
+        && ReferenceEquals(conn.Instance, rf.Instance) && conn.PlayerLife != 0
+        && rf.SourceLifetime is { } lifetime && conn.GemSourceLifetimes.IsCurrent(lifetime);
+
+    // A raw player-stat projection, not another RF owner: read only the committed neutral scalar and owner guards.
+    // Calling SupportedSkill/CharacterPlayerStats here would recursively rebuild the sources it is projecting.
+    private static Dictionary<uint, int> WithRighteousFireSpellBonus(ClientState conn, Dictionary<uint, int> sources)
+    {
+        if (Stats.Key("righteous_fire_spell_damage_+%_final") is not uint key) return sources;
+        int more;
+        lock (conn.Monsters)
+        {
+            if (conn.RighteousFire is not { } rf || !RighteousFireOwnerCurrentLocked(conn, rf))
+                return sources;
+            more = rf.SpellDamageMore;
+        }
+        var projected = new Dictionary<uint, int>(sources);
+        projected[key] = ActorScale.Saturate((long)projected.GetValueOrDefault(key) + more);
+        return projected;
+    }
+
+    // Resolve the supported skill once for the physical source that owns the active burn.
+    private static SupportedGem? CurrentRighteousFireSkillLocked(ClientState conn, RighteousFireState rf)
+    {
+        if (!RighteousFireOwnerCurrentLocked(conn, rf) || rf.SourceLifetime is not { } lifetime) return null;
+        using var scope = new PlayerStatScope(conn, fresh: true);
+        var supported = SupportedSkill(conn, rf.Skill);
+        var source = CurrentPlayerSkillSourceLocked(conn, rf.Skill);
+        return supported.Effect >= 0 && supported.RequirementsMet
+            && SkillsFor(conn).EffectId(supported.Effect) == "RighteousFire"
+            && source is { Active: true } && source.Effect == supported.Effect
+            && source.Identity == lifetime.Key ? supported : null;
+    }
+
+    // Output and consumer work additionally retain the accepted outgoing-work guard.
+    private static bool RighteousFireCurrentLocked(ClientState conn, RighteousFireState rf) =>
+        CurrentGameWork && CurrentRighteousFireSkillLocked(conn, rf) is not null;
+
+    private static bool RighteousFireRingCurrentLocked(ClientState conn, PlayerMinions.RighteousFireRingReceipt receipt) =>
+        receipt.State.Ring == receipt.Ring && receipt.State.RingArt is not null
+        && RighteousFireCurrentLocked(conn, receipt.State);
+
+    // Activation and retained-profile refreshes use one radius formula: the current supported skill stats over the
+    // current area player stats, as the skill is actually burning now.
+    private static int RighteousFireRadius(ClientState conn, IReadOnlyDictionary<uint, int> supported)
+    {
+        var stats = MergeSkillStats(AreaPlayerStats(conn), supported);
+        int Get(string name, int fallback) =>
+            Stats.Key(name) is uint key && stats.TryGetValue(key, out int value) ? value : fallback;
+        return SkillArea.Radius(Get("active_skill_base_area_of_effect_radius", 18),
+            name => Get(name, 0), spell: true);
+    }
+
+    private static float RighteousFireRingScale(int radius, string art) =>
+        (float)(radius * (250.0 / 23) / (Art.ArtRadius(art) ?? 400));
+
+    private static byte[] RighteousFireRingCreate(RighteousFireState rf, uint ring, (int X, int Y) at)
+    {
+        string art = rf.RingArt!;
+        var ringObject = new EffectObject(at.X, at.Y, art)
+        {
+            Parent = PlayerId,
+            Scale = RighteousFireRingScale(rf.Radius, art),
+        };
+        return InstanceEntities.CreateObject(ring, InstanceEntities.ObjectTypeHash(EffectObject.TypePath), ringObject.Blob());
+    }
+
+    private static void QueueRighteousFireRingLocked(ClientState conn, RighteousFireState rf, uint ring, (int X, int Y) at)
+    {
+        string art = rf.RingArt!;
+        byte[] create = RighteousFireRingCreate(rf, ring, at);
+        byte[] wake = InstanceProtocol.EnterWakeZone(ring);
+        var receipt = new PlayerMinions.RighteousFireRingReceipt(rf, ring);
+        conn.Minions.OutputQueue.Add(new(create,
+            $"0x02b9 create effect 0x{ring:x} {art} at ({at.X}, {at.Y}), scale {RighteousFireRingScale(rf.Radius, art):0.###} " +
+            $"for radius {rf.Radius}",
+            Kind: PlayerMinions.OutputKind.RighteousFireRing, RighteousFireRing: receipt, WorldId: ring, CreatesObject: true));
+        conn.Minions.OutputQueue.Add(new(wake, null,
+            Kind: PlayerMinions.OutputKind.RighteousFireRing, RighteousFireRing: receipt, WorldId: ring));
+    }
+
+    // Re-reads the retained RF owner's current effect rows after a gem/passive/equipment profile mutation. The owner,
+    // lease, buff ids, burning enemies, pools and owed life loss stay untouched; an invalid source uses the existing
+    // detach plan. A radius change replaces only the ring and queues neutral exact-receipt presentation.
+    private static void RefreshRighteousFireProfileLocked(ClientState conn)
+    {
+        if (conn.RighteousFire is not { } rf) return;
+        lock (conn.Monsters)
+        {
+            if (CurrentRighteousFireSkillLocked(conn, rf) is not { } supported)
+            {
+                if (PlanRighteousFireDetachLocked(conn, rf) is { } stale)
+                    QueueRighteousFireCleanupLocked(conn, stale, "invalid Righteous Fire source at profile recompute");
+                return;
+            }
+            using (new PlayerStatScope(conn, fresh: true))
+            {
+                int more = Stats.Key("righteous_fire_spell_damage_+%_final") is uint key
+                    ? supported.Stats.GetValueOrDefault(key) : 0;
+                int radius = RighteousFireRadius(conn, supported.Stats);
+                SetRighteousFireSupportProfileLocked(conn, rf, supported.Stats);
+                bool changed = rf.SpellDamageMore != more || rf.Radius != radius;
+                if (!changed) return;
+                rf.SpellDamageMore = more;
+                if (rf.Radius != radius)
+                {
+                    if (rf.Ring is uint old)
+                        conn.Minions.OutputQueue.Add(new(InstanceProtocol.RemoveObject(old),
+                            $"0x02bb remove old Righteous Fire ring 0x{old:x} after radius {rf.Radius} -> {radius}", WorldId: old, RemovesObject: true));
+                    rf.Radius = radius;
+                    if (rf.RingArt is not null)
+                    {
+                        uint ring = conn.TakeObjectId();
+                        rf.Ring = ring;
+                        var at = conn.Walk.Position(conn.Clock.Elapsed.TotalSeconds);
+                        QueueRighteousFireRingLocked(conn, rf, ring, at);
+                    }
+                    else
+                    {
+                        rf.Ring = null;
+                    }
+                }
+                conn.Minions.StatRevision++;
+            }
+        }
+    }
+
+    // Detach is synchronous and returns immutable old-id packets. The optional expected reference refuses an older
+    // snapshot without consulting mutable live RF fields after the boundary.
+    private static RighteousFireDetachPlan? PlanRighteousFireDetachLocked(ClientState conn, RighteousFireState? expected)
+    {
+        if (conn.RighteousFire is not { } rf || expected is not null && !ReferenceEquals(rf, expected)) return null;
+        conn.RighteousFire = null;
+        var packets = new List<RighteousFireDetachRecord>
+        {
+            new(PlayerId, InstanceEntities.RemoveBuff(PlayerId, rf.Buff)),
+            new(PlayerId, InstanceEntities.RemoveBuff(PlayerId, rf.SelfAura)),
+        };
+        if (rf.Ring is uint ring) packets.Add(new(ring, InstanceProtocol.RemoveObject(ring), RemovesObject: true));
+        foreach (var (monster, buff) in rf.Auras)
+            packets.Add(new(monster, InstanceEntities.RemoveBuff(monster, buff)));
+        rf.Auras.Clear();
+        conn.Minions.StatRevision++;
+        return new(rf, packets);
+    }
+
+    private static void QueueRighteousFireCleanupLocked(ClientState conn, RighteousFireDetachPlan plan, string log)
+    {
+        foreach (var record in plan.Packets)
+            conn.Minions.OutputQueue.Add(new(record.Packet, log, WorldId: record.Id, RemovesObject: record.RemovesObject));
+    }
+
     // The skill_art_variation of the skill effects worn in a gem type's Cosmetics tab slots (0: none), which picks the
     // skill's art (SkillArt).
-    public static int SkillArtVariation(ClientState conn, uint gem) =>
-        Stats.Key("skill_art_variation") is not uint key ? 0
+    public static int SkillArtVariation(ClientState conn, uint gem) => SkillCosmeticStat(conn, gem, "skill_art_variation");
+
+    // Another stat of those skill effects (ground_caustic_art_variation: the caustic ground a skin leaves), 0 without one.
+    public static int SkillCosmeticStat(ClientState conn, uint gem, string stat) =>
+        Stats.Key(stat) is not uint key ? 0
         : CharacterSaves.SkillCosmetics(CharacterName(conn)).Where(kv => CharacterSaves.SkillCosmeticGem(kv.Key) == gem)
             .SelectMany(kv => Mtx.Resolve(kv.Value) is { } r && MtxEffects.Of(r.MtxTypeHash) is { } fx ? fx.Stats : [])
             .Where(st => st.Stat == key).Select(st => st.Value).FirstOrDefault();
 
+    private static bool SamePlayerSkillSource(PlayerSkillSource source, PlayerSkillSource expected) =>
+        source.Id == expected.Id && source.Effect == expected.Effect
+        && source.Identity == expected.Identity;
+
     public static async Task ActivateRighteousFire(string remote, NetworkStream stream, ConnectionCiphers ciphers, ClientState conn, ushort skillId,
-        int effect, int level, int quality, uint gem)
+        int effect, int level, int quality, uint gem, RighteousFireState? expectedRelight = null,
+        PlayerSkillSource? expectedRelightSource = null)
     {
-        ushort buff, aura;
-        uint ring;
-        // A worn skill effect's art (SkillArt): the two buffs' visuals and the ring, which some variations leave out.
-        int variation = SkillArtVariation(conn, gem);
-        ushort? buffVisual = Art.BuffVisual("righteous_fire_buff_visual", variation), auraVisual = Art.BuffVisual("righteous_fire_aura_visual", variation);
-        string? ringAo = Art.Animated("righteous_fire_ring", variation) ?? (variation == 0 ? RighteousFireRingAo : null);
-        // The radius takes the player's area of effect stats (passives, items, gem quality) under the skill's own (SkillArea).
-        var stats = MergeSkillStats(AreaPlayerStats(conn), SupportedSkill(conn, skillId).Stats);
-        int Get(string name, int fallback) => Stats.Key(name) is uint k && stats.TryGetValue(k, out int v) ? v : fallback;
-        int radius = SkillArea.Radius(Get("active_skill_base_area_of_effect_radius", 18), name => Get(name, 0), spell: true);
-        (int X, int Y) at;
-        lock (conn.Monsters)
+        RighteousFireState? state = null;
+        object? area = null;
+        int variation = 0;
+        ushort? buffVisual = null, auraVisual = null;
+        string? ringAo = null;
+        string? ringArt = null;
+        int initialRadius = 0;
+        uint? ringId = null;
+        byte[]? ringCreate = null, ringWake = null;
+        PlayerMinions.RighteousFireRingReceipt? ringReceipt = null;
+        (int X, int Y) at = default;
+        using (ProjectileMutation(conn, advance: false))
         {
-            if (conn.RighteousFire is not null || conn.PlayerLife == 0) return;
-            buff = conn.NextBuff++;
-            aura = conn.NextBuff++;
-            ring = conn.TakeObjectId();
-            at = conn.Walk.Position(conn.Clock.Elapsed.TotalSeconds);
-            conn.RighteousFire = new RighteousFireState(buff, aura, ringAo is null ? null : ring, skillId,
-                DamagePctPerMinute: Get("base_righteous_fire_%_of_max_life_to_deal_to_nearby_per_minute", 4200),
-                BurnPctPerMinute: Get("base_nonlethal_fire_damage_%_of_maximum_life_taken_per_minute", 5400),
-                Radius: radius) { AuraVisual = auraVisual,
+            using (new PlayerStatScope(conn, fresh: true))
+            {
+                if (expectedRelight is not null
+                    && (expectedRelightSource is null
+                        || !ReferenceEquals(conn.Instance, expectedRelight.Instance)
+                        || expectedRelight.SourceLifetime is not { } expectedLifetime
+                        || !conn.GemSourceLifetimes.IsCurrent(expectedLifetime)
+                        || expectedRelightSource.Identity != expectedLifetime.Key
+                        || expectedRelight.Skill != expectedRelightSource.Id))
+                    return;
+                if (!CurrentGameWork || conn.Closed || conn.LeavingArea || conn.PlayerLife == 0
+                    || conn.RighteousFire is not null)
+                    return;
+                var supported = SupportedSkill(conn, skillId);
+                var source = CurrentPlayerSkillSourceLocked(conn, skillId);
+                if (!supported.RequirementsMet || supported.Effect < 0
+                    || SkillsFor(conn).EffectId(supported.Effect) != "RighteousFire"
+                    || source is not { Active: true } || source.Effect != supported.Effect)
+                    return;
+                var lifetime = CaptureGemSourceLifetimeLocked(conn, source);
+                if (!conn.GemSourceLifetimes.IsCurrent(lifetime) || source.Identity != lifetime.Key) return;
+                if (expectedRelightSource is { } expectedSource
+                    && (expectedRelight is null || !SamePlayerSkillSource(source, expectedSource)
+                        || !ReferenceEquals(lifetime, expectedRelight.SourceLifetime)))
+                    return;
+
+                // A worn skill effect's art and the skill's current supported stats are authoritative here, not the
+                // caller's snapshot from before the action reached this mutation.
+                variation = SkillArtVariation(conn, source.Gem);
+                buffVisual = Art.BuffVisual("righteous_fire_buff_visual", variation);
+                auraVisual = Art.BuffVisual("righteous_fire_aura_visual", variation);
+                ringAo = Art.Animated("righteous_fire_ring", variation)
+                    ?? (variation == 0 ? RighteousFireRingAo : null);
+                var stats = MergeSkillStats(AreaPlayerStats(conn), supported.Stats);
+                int Get(string name, int fallback) => Stats.Key(name) is uint k && stats.TryGetValue(k, out int v) ? v : fallback;
+                int radius = RighteousFireRadius(conn, supported.Stats);
+                ushort buff = conn.NextBuff++, aura = conn.NextBuff++;
+                uint? ring = null;
+                if (ringAo is not null) ring = conn.TakeObjectId();
+                at = conn.Walk.Position(conn.Clock.Elapsed.TotalSeconds);
+                area = conn.Instance;
+                state = new RighteousFireState(buff, aura, skillId,
+                    DamagePctPerMinute: Get("base_righteous_fire_%_of_max_life_to_deal_to_nearby_per_minute", 4200),
+                    BurnPctPerMinute: Get("base_nonlethal_fire_damage_%_of_maximum_life_taken_per_minute", 5400))
+                {
+                    Ring = ring,
+                    Radius = radius,
+                    RingArt = ringAo,
+                    SpellDamageMore = Stats.Key("righteous_fire_spell_damage_+%_final") is uint key
+                        ? supported.Stats.GetValueOrDefault(key) : 0,
+                    AuraVisual = auraVisual,
                     EnergyShieldBurnPctPerMinute = Get("base_nonlethal_fire_damage_%_of_maximum_energy_shield_taken_per_minute", 4200),
-                    EnergyShieldDamagePctPerMinute = Get("base_righteous_fire_%_of_max_energy_shield_to_deal_to_nearby_per_minute", 4200) };
+                    EnergyShieldDamagePctPerMinute = Get("base_righteous_fire_%_of_max_energy_shield_to_deal_to_nearby_per_minute", 4200),
+                    SourceLifetime = lifetime,
+                    Instance = conn.Instance,
+                };
+                conn.RighteousFire = state;
+                SetRighteousFireSupportProfileLocked(conn, state, supported.Stats);
+                conn.Minions.StatRevision++;
+                // The initial create/wake/receipt are immutable originals captured in the same admission mutation. A
+                // profile writer after this boundary can replace the retained ring but cannot change what this
+                // activation will try to publish.
+                ringArt = state.RingArt;
+                initialRadius = state.Radius;
+                ringId = state.Ring;
+                if (ringId is uint admittedRing)
+                {
+                    ringCreate = RighteousFireRingCreate(state, admittedRing, at);
+                    ringWake = InstanceProtocol.EnterWakeZone(admittedRing);
+                    ringReceipt = new(state, admittedRing);
+                }
+            }
         }
-        await SendWorldRecord(remote, stream, ciphers, conn, PlayerId, InstanceEntities.AddBuff(PlayerId, buff, RighteousFireBuffRow, PlayerId, skillId, visual: buffVisual),
-            $"0x01c1 player buff {buff}: righteous_fire (BuffDefinitions row {RighteousFireBuffRow}) from skill 0x{skillId:x4}, " +
+        if (state is null) return;
+        var current = state;
+        string sourceLabel = current.SourceLifetime!.Key.ToString() ?? "exact";
+        byte[] playerBuff = InstanceEntities.AddBuff(PlayerId, current.Buff, RighteousFireBuffRow, PlayerId,
+            current.Skill, visual: buffVisual);
+        byte[] selfAura = InstanceEntities.AddBuff(PlayerId, current.SelfAura, RighteousFireAuraBuffRow, PlayerId,
+            current.Skill, visual: auraVisual);
+        bool Current()
+        {
+            lock (conn.Monsters)
+                return ReferenceEquals(conn.Instance, area) && RighteousFireCurrentLocked(conn, current);
+        }
+        bool RingCurrent()
+        {
+            lock (conn.Monsters)
+                return ReferenceEquals(conn.Instance, area) && RighteousFireRingCurrentLocked(conn, ringReceipt!);
+        }
+        await SendWorldRecord(remote, stream, ciphers, conn, PlayerId, playerBuff,
+            $"0x01c1 player buff {current.Buff}: righteous_fire (BuffDefinitions row {RighteousFireBuffRow}) from skill 0x{current.Skill:x4}, " +
             $"art variation {variation} (BuffVisuals {buffVisual?.ToString() ?? "the row's"} / {auraVisual?.ToString() ?? "the row's"}, ring {ringAo ?? "none"}), " +
-            $"radius {conn.RighteousFire!.Radius}, {conn.RighteousFire.DamagePctPerMinute / 60.0:0.#}% of life per second to enemies, {conn.RighteousFire.BurnPctPerMinute / 60.0:0.#}% to the player");
+            $"exact source {sourceLabel}, radius {initialRadius}, {current.DamagePctPerMinute / 60.0:0.#}% of life per second to enemies, " +
+            $"{current.BurnPctPerMinute / 60.0:0.#}% to the player",
+            atGate: () => Current() ? playerBuff : null);
         // The caster burns in its own fire: righteous_fire_aura too, whose BuffVisuals (19) give a player model the
         // flaming hands (EPKFiles2 ri_fire/player.epk) and the ignite flames; the first buff only draws the ring at its feet.
-        await SendWorldRecord(remote, stream, ciphers, conn, PlayerId, InstanceEntities.AddBuff(PlayerId, aura, RighteousFireAuraBuffRow, PlayerId, skillId, visual: auraVisual),
-            $"0x01c1 player buff {aura}: righteous_fire_aura (BuffDefinitions row {RighteousFireAuraBuffRow})");
+        await SendWorldRecord(remote, stream, ciphers, conn, PlayerId, selfAura,
+            $"0x01c1 player buff {current.SelfAura}: righteous_fire_aura (BuffDefinitions row {RighteousFireAuraBuffRow})",
+            atGate: () => Current() ? selfAura : null);
         // The big burning circle is not a buff visual: it is MiscAnimated RighteousFireRing, an effect object of its own
         // (EffectObject), attached to the player: the client carries it along itself, so it stays on the player whatever
         // the latency (server glides arrived a round trip behind the client's own walk).
-        if (ringAo is null) return;
+        if (ringCreate is null || ringWake is null) return;
         // Scale: the art is drawn for a radius of MiscAnimated __col4 world units (RighteousFireRing 400, about 37 cells of
         // 250/23 units, where the skill's base radius is 18), so it is scaled to the radius the fire burns in.
-        float scale = (float)(radius * (250.0 / 23) / (Art.ArtRadius(ringAo) ?? 400));
-        var ringObject = new EffectObject(at.X, at.Y, ringAo) { Parent = PlayerId, Scale = scale };
-        await SendWorldCreate(remote, stream, ciphers, conn, ring, InstanceEntities.CreateObject(ring, InstanceEntities.ObjectTypeHash(EffectObject.TypePath), ringObject.Blob()),
-            $"0x02bb create effect 0x{ring:x} {ringAo} at ({at.X}, {at.Y}), scale {scale:0.###} for radius {radius}");
-        await SendWorldRecord(remote, stream, ciphers, conn, ring, InstanceProtocol.EnterWakeZone(ring), null);
+        await SendWorldCreate(conn, ringId!.Value, () => RingCurrent() ? ringCreate : null,
+            $"0x02b9 create effect 0x{ringId:x} {ringArt} at ({at.X}, {at.Y}), " +
+            $"scale {RighteousFireRingScale(initialRadius, ringArt!):0.###} for radius {initialRadius}",
+            still: RingCurrent, transport: (remote, stream, ciphers));
+        await SendWorldRecord(remote, stream, ciphers, conn, ringId!.Value, ringWake, null, atGate: () => RingCurrent() ? ringWake : null);
     }
 
-    public static async Task EndRighteousFire(string remote, NetworkStream stream, ConnectionCiphers ciphers, ClientState conn, string why)
+    public static async Task<bool> EndRighteousFire(string remote, NetworkStream stream, ConnectionCiphers ciphers,
+        ClientState conn, string why, RighteousFireState? expected = null, PlayerSkillSource? expectedSource = null,
+        InstanceState? expectedInstance = null)
     {
-        RighteousFireState? rf;
-        List<(uint Monster, ushort Buff)> auras;
+        RighteousFireDetachPlan? plan;
         lock (conn.Monsters)
         {
-            if (ProjectileOutputGuard.Value is { } guard && !guard()) return;
-            rf = conn.RighteousFire;
-            conn.RighteousFire = null;
-            auras = rf is null ? [] : [.. rf.Auras.Select(kv => (kv.Key, kv.Value))];
+            if (ProjectileOutputGuard.Value is { } guard && !guard()) return false;
+            if (expectedSource is { } source)
+            {
+                using var scope = new PlayerStatScope(conn, fresh: true);
+                if (!CurrentGameWork || expected is null || expectedInstance is null
+                    || !ReferenceEquals(conn.Instance, expectedInstance)
+                    || !RighteousFireOwnerCurrentLocked(conn, expected)
+                    || CurrentPlayerSkillSourceLocked(conn, source.Id) is not { } current
+                    || !SamePlayerSkillSource(current, source))
+                    return false;
+            }
+            plan = PlanRighteousFireDetachLocked(conn, expected);
         }
-        if (rf is null) return;
-        await SendWorldRecord(remote, stream, ciphers, conn, PlayerId, InstanceEntities.RemoveBuff(PlayerId, rf.Buff), $"0x01c2 player buff {rf.Buff}: righteous_fire ends ({why})");
-        await SendWorldRecord(remote, stream, ciphers, conn, PlayerId, InstanceEntities.RemoveBuff(PlayerId, rf.SelfAura), null);
-        if (rf.Ring is uint ring)
-            await Game.SendWorldRemoval(remote, stream, ciphers, conn, ring, $"0x02bd remove effect 0x{ring:x} (Righteous Fire's ring)");
-        foreach (var (monster, buff) in auras)
-            await SendWorldRecord(remote, stream, ciphers, conn, monster, InstanceEntities.RemoveBuff(monster, buff), null);
+        if (plan is null) return false;
+        await PublishRighteousFireDetach(remote, stream, ciphers, conn, plan, why);
+        return true;
+    }
+
+    private static async Task PublishRighteousFireDetach(string remote, NetworkStream stream, ConnectionCiphers ciphers,
+        ClientState conn, RighteousFireDetachPlan plan, string why)
+    {
+        for (int i = 0; i < plan.Packets.Count; i++)
+        {
+            var record = plan.Packets[i];
+            string? log = i == 0 ? $"0x01c2 player buff {plan.State.Buff}: righteous_fire ends ({why})" : null;
+            byte[]? Project()
+            {
+                lock (conn.Monsters)
+                    return conn.Closed || conn.LeavingArea || conn.RageRetired ? null : record.Packet;
+            }
+            if (record.RemovesObject)
+                await SendWorldRemoval(remote, stream, ciphers, conn, record.Id, log, atGate: Project);
+            else await SendWorldRecord(remote, stream, ciphers, conn, record.Id, record.Packet, log, atGate: Project);
+        }
     }
 
     // The slower player tick: RF on nearby enemies, suppression conditions, waypoints, auto-loot and quests.
@@ -590,9 +956,30 @@ public static partial class Game
             if (conn.LeavingArea || conn.Paused || seconds <= 0) continue;
             await GameEvents.RunTick(conn, seconds);
             if (!PlayerUpdatesCurrent(conn, updates)) return;
-            await SyncExpandedInventory(conn);
+            EnsureOwnAuraPools(conn);
+            await SendPhysicalAegis(remote, stream, ciphers, conn);
             if (!PlayerUpdatesCurrent(conn, updates)) return;
-            await SyncElusive(remote, stream, ciphers, conn);
+            await SendUnhinged(remote, stream, ciphers, conn);
+            if (!PlayerUpdatesCurrent(conn, updates)) return;
+            await SendAvatarOfFire(remote, stream, ciphers, conn);
+            if (!PlayerUpdatesCurrent(conn, updates)) return;
+            await SendHerEmbrace(remote, stream, ciphers, conn);
+            if (!PlayerUpdatesCurrent(conn, updates)) return;
+            await SyncPhasing(remote, stream, ciphers, conn);
+            if (!PlayerUpdatesCurrent(conn, updates)) return;
+            await SendElusive(remote, stream, ciphers, conn);
+            if (!PlayerUpdatesCurrent(conn, updates)) return;
+            // Elemental Overload's diamond: the client does not expire the invisible indicator buff itself, so remove it
+            // when the eight-second window ends (refreshed on each critical strike of the bound skill).
+            if (conn.ElementalOverloadBuff != 0 && conn.Clock.Elapsed.TotalSeconds >= conn.ElementalOverloadBuffUntil)
+            {
+                ushort overloadBuff = conn.ElementalOverloadBuff;
+                conn.ElementalOverloadBuff = 0;
+                await SendWorldRecord(remote, stream, ciphers, conn, PlayerId,
+                    InstanceEntities.RemoveBuff(PlayerId, overloadBuff), "0x01c2 elemental overload window ended");
+                if (!PlayerUpdatesCurrent(conn, updates)) return;
+            }
+            await SyncExpandedInventory(conn);
             if (!PlayerUpdatesCurrent(conn, updates)) return;
             await SendConditionalItemStats(remote, stream, ciphers, conn);
             if (!PlayerUpdatesCurrent(conn, updates)) return;
@@ -617,6 +1004,42 @@ public static partial class Game
                 await SendCharacterStats(remote, stream, ciphers, conn, "elemental ailments changed");
                 if (!PlayerUpdatesCurrent(conn, updates)) return;
             }
+            if (!conn.RuleAilments.Idle)
+                foreach (var (packet, log) in AlternateAilmentBuffs(PlayerId, "player", conn.RuleAilments, tickNow))
+                    await Send(remote, stream, ciphers, packet, log);
+            IncomingDamagingAilments.State nextIncoming;
+            IncomingDamagingAilments.State presented;
+            int incomingEpoch;
+            lock (conn.Monsters)
+            {
+                nextIncoming = conn.IncomingAilments.Snapshot(tickNow);
+                presented = conn.PresentedIncomingAilments ??
+                    new(false, double.NegativeInfinity, 0, double.NegativeInfinity, 0, 0);
+                incomingEpoch = conn.IncomingHitEpoch;
+            }
+            if (nextIncoming != presented)
+            {
+                foreach (var (packet, log) in IncomingAilmentBuffs(presented, nextIncoming, tickNow))
+                    await Send(remote, stream, ciphers, [], log, atGate: () =>
+                    {
+                        lock (conn.Monsters)
+                        {
+                            if (conn.Closed || conn.LeavingArea || conn.IncomingHitEpoch != incomingEpoch
+                                || conn.IncomingAilments.Snapshot(conn.Clock.Elapsed.TotalSeconds) != nextIncoming)
+                                return null;
+                            return packet;
+                        }
+                    });
+                lock (conn.Monsters)
+                    if (!conn.Closed && !conn.LeavingArea && conn.IncomingHitEpoch == incomingEpoch
+                        && conn.IncomingAilments.Snapshot(conn.Clock.Elapsed.TotalSeconds) == nextIncoming)
+                    {
+                        conn.PresentedIncomingAilments = nextIncoming;
+                        conn.PresentedIncomingAilmentEpoch = incomingEpoch;
+                    }
+                await SendCharacterStats(remote, stream, ciphers, conn, "incoming damaging ailments changed");
+                if (!PlayerUpdatesCurrent(conn, updates)) return;
+            }
             // The tick's state publications take the send gate once together (Program.SendBatched) instead of once each:
             // eleven holds a tick, each with the Monsters lock, were what the input handlers queued behind. Spirit
             // Chieftain stays outside: its minion follows its published state.
@@ -624,12 +1047,15 @@ public static partial class Game
             {
                 // A stationary, full-resource ally may otherwise send no stats or mana at all.
                 // Reconcile shared auras on the periodic gate too, so entry/exit never needs another action.
+                await SendTemporaryAuraExpiry(remote, stream, ciphers, conn);
                 if (conn.Auras.Count > 0 || conn.ReceivedAuras.Count > 0 || conn.AuraStatsDirty
                     || conn.Instance.PlayersExcept(conn.PeerId).Any(p => p.Current && p.Auras.Count > 0))
                     await SendOwnAuraChanges(remote, stream, ciphers, conn);
                 await SendAntiquarian(remote, stream, ciphers, conn);
                 await SendKillOnslaught(remote, stream, ciphers, conn);
+                await SendSpreadPoisonRegeneration(remote, stream, ciphers, conn);
                 await SendSoulEater(remote, stream, ciphers, conn);
+                await SendVaalAuraExpiry(remote, stream, ciphers, conn);
                 if (!PlayerUpdatesCurrent(conn, updates)) return false;
                 await SendTotems(remote, stream, ciphers, conn);
                 await SendRecentEnemyHits(remote, stream, ciphers, conn);
@@ -660,22 +1086,23 @@ public static partial class Game
                 await TickEssenceDrains(remote, stream, ciphers, conn);
             }
             if (!PlayerUpdatesCurrent(conn, updates)) return;
-            var rf = conn.RighteousFire;
+            RighteousFireState? rf;
+            lock (conn.Monsters) rf = conn.RighteousFire;
             if (conn.PlayerLife == 0)
             {
                 await EndAurasOnDeath(remote, stream, ciphers, conn);
                 if (!PlayerUpdatesCurrent(conn, updates)) return;
-                if (rf is not null) await EndRighteousFire(remote, stream, ciphers, conn, "death");
+                if (rf is not null) await EndRighteousFire(remote, stream, ciphers, conn, "death", rf);
                 if (!PlayerUpdatesCurrent(conn, updates)) return;
                 await EndBladefallTrarthus(remote, stream, ciphers, conn, "death");
                 if (!PlayerUpdatesCurrent(conn, updates)) return;
                 continue;
             }
-            if (rf is not null && !InGracePeriod(conn)) await BurnAround(remote, stream, ciphers, conn, rf, seconds);
+            if (rf is not null && !InGracePeriod(conn)) await BurnAround(remote, stream, ciphers, conn, rf, seconds, tickNow);
             if (!PlayerUpdatesCurrent(conn, updates)) return;
-            // Bladefall of Trarthus stops when its mana is spent (RunResourceRecovery takes it).
-            if (conn.BladefallTrarthus is not null && conn.PlayerMana == 0)
-                await EndBladefallTrarthus(remote, stream, ciphers, conn, "out of mana");
+            // Recovery debits the resource selected when Bladefall started.
+            if (conn.BladefallTrarthus is { } blades && (blades.PaysLife ? blades.OutOfLife : conn.PlayerMana == 0))
+                await EndBladefallTrarthus(remote, stream, ciphers, conn, blades.PaysLife ? "out of life" : "out of mana");
             if (!PlayerUpdatesCurrent(conn, updates)) return;
             // The character panel's Spell Suppression chance again (0x1b3 with only its stats) when a condition changed
             // it: full life lost or regained, a walk started or ended, an enemy hit 4 s ago.
@@ -750,7 +1177,7 @@ public static partial class Game
     {
         double lifeCarry = 0, manaCarry = 0, burnCarry = 0, trapCarry = 0, flaskCarry = 0, last = updates.Schedule.Now(conn);
         double ratesAt = double.NegativeInfinity, lifeRate = 0, manaRate = 0, burnPerSecond = 0, preventedPerSecond = 0;
-        bool zealotsOath = false, convertLifeRegen = false;
+        bool zealotsOath = false, convertLifeRegen = false, vaalPact = false;
         double? periodicRegenStart = null;
         double periodicRegenPerSecond = 0;
         double nextVitalsSave = last + 5;
@@ -766,18 +1193,26 @@ public static partial class Game
             if (!PlayerUpdatesCurrent(conn, updates)) return;
             await EndGracePeriod(remote, stream, ciphers, conn);
             if (!PlayerUpdatesCurrent(conn, updates)) return;
-            var rf = conn.RighteousFire;
+            RighteousFireState? rf = null;
             uint lifeBefore, lifeAfter, manaBefore, manaAfter, manaCap;
             bool dead, instantLifeChanged, instantManaChanged, trapDeath = false;
             List<Flasks.Effect> ended;
             double now;
             int? ailmentDeathEpoch = null;
             bool pbDeath = false, pbRateChanged = false, pbRateBlocked = false;
+            List<uint>? deactivatedTinctures = null;
             using (ProjectileMutation(conn))
             {
                 // Commit earlier projectile hits before advancing leech/recovery to this resource boundary.
                 now = updates.Schedule.ResourceNow(conn);
                 if (!PlayerUpdatesCurrent(conn, updates)) break;
+                rf = conn.RighteousFire;
+                if (rf is not null && CurrentRighteousFireSkillLocked(conn, rf) is null)
+                {
+                    if (PlanRighteousFireDetachLocked(conn, rf) is { } stale)
+                        QueueRighteousFireCleanupLocked(conn, stale, "Righteous Fire source became invalid at resource commit");
+                    rf = null;
+                }
                 if (conn.LeavingArea)
                 {
                     // A failed transfer can resume this connection. Do not catch up old cached rates through loading.
@@ -809,6 +1244,7 @@ public static partial class Game
                     periodicRegenPerSecond = conn.PlayerMaxLife * (double)periodic / 6000 * PanelStats.LifeRegenerationMultiplier(RecoveryStat);
                     zealotsOath = PanelStats.ZealotsOath(RecoveryStat);
                     convertLifeRegen = zealotsOath && EnergyShield.ConversionAllowed(RecoveryStat);
+                    vaalPact = RecoveryStat("keystone_vaal_pact") != 0;
                     burnPerSecond = rf is null ? 0 : DamageModel.Mitigate((conn.PlayerMaxLife * (double)rf.BurnPctPerMinute + conn.Pools.EnergyShield * (double)rf.EnergyShieldBurnPctPerMinute) / 6000.0,
                         Resistance(conn, DamageType.Fire), MaxResistance(conn, DamageType.Fire));
                     (ratesAt, cachedRf) = (now, rf);
@@ -827,8 +1263,13 @@ public static partial class Game
                 dead = lifeBefore == 0;
                 if (dead)
                 {
+                    AdvanceTincturesLocked(conn, now, seconds, recoveryStats, out _, out _, ref deactivatedTinctures);
+                    ClearPlayerDecay(conn);
+                    ClearCorruptedBlood(conn);
+                    ClearEssenceAuraExposure(conn);
                     lifeCarry = manaCarry = burnCarry = trapCarry = flaskCarry = 0;
-                    conn.NonChaosDotBypassCarry = conn.NonChaosDotTakenCarry = 0;
+                    conn.NonChaosDotBypassCarry = conn.NonChaosDotTakenCarry =
+                        conn.ChaosDotBypassCarry = 0;
                     FortificationOf(conn).Clear();
                     leech.Clear(now);
                     conn.LifeRecoup.Clear();
@@ -841,19 +1282,22 @@ public static partial class Game
                 }
                 else
                 {
-                    leech.ClearFull(now, lifeBefore >= conn.PlayerUnreservedLife, manaBefore >= manaCap,
+                    uint lifeCap = LifeCap(conn);
+                    leech.ClearFull(now, lifeBefore >= lifeCap, manaBefore >= manaCap,
                         conn.EnergyShield.Current >= conn.EnergyShield.Maximum);
                     var leeched = leech.TakeRecovery(now);
                     int IncomingStat(string name) => RecoveryStat(name);
-                    double takenFactor = Math.Max(0, 1 + IncomingStat(IncomingResourceDefences.TakenStat) / 100.0)
-                        * Math.Max(0, 1 - IncomingResourceDefences.LessTakenPct(conn.Pools, IncomingStat) / 100.0);
+                    double takenFactor = IncomingStat("base_cannot_be_damaged") > 0 ? 0
+                        : IncomingResourceDefences.FinalTakenFactor(conn.Pools, IncomingStat);
+                    double trapTakenFactor = takenFactor
+                        * Math.Max(0, 1 + IncomingStat(IncomingResourceDefences.UnhingedSaneDamageFinal) / 100.0);
                     burnCarry += (InGracePeriod(conn) ? 0 : burnPerSecond * conn.ElementalAilments.DamageTakenFactor(now))
                         * seconds * takenFactor;
                     int burnWhole = (int)Math.Truncate(burnCarry); burnCarry -= burnWhole;
                     int lifeBurn = IncomingResourceDefences.DamageOverTime(conn.EnergyShield, burnWhole,
                         IncomingStat(IncomingResourceDefences.BypassStat), now, ref conn.NonChaosDotBypassCarry);
                     // Physical trap degeneration shares received Focus and non-chaos DoT bypass with the other sources.
-                    trapCarry += conn.TrapDegenPerSecond * seconds * takenFactor;
+                    trapCarry += conn.TrapDegenPerSecond * seconds * trapTakenFactor;
                     int trapWhole = (int)Math.Truncate(trapCarry); trapCarry -= trapWhole;
                     int lifeTrap = IncomingResourceDefences.DamageOverTime(conn.EnergyShield, trapWhole,
                         IncomingStat(IncomingResourceDefences.BypassStat), now, ref conn.NonChaosDotBypassCarry);
@@ -866,21 +1310,38 @@ public static partial class Game
                     double antiquarianLife = conn.Antiquarian.TakeRecovery(now);
                     if (convertLifeRegen) conn.EnergyShield.Gain(antiquarianLife);
                     double enduringCryLife = conn.EnduringCryRecovery.Take(now);
+                    double unhingedHitLife = conn.Unhinged.HitRecovery.Take(now);
                     if (convertLifeRegen) conn.EnergyShield.Gain(enduringCryLife);
                     double preventedLife = PreventedDamageOf(conn).Take(recoveryFrom, now, preventedPerSecond);
                     if (convertLifeRegen) conn.EnergyShield.Gain(preventedLife);
+                    if (convertLifeRegen) conn.EnergyShield.Gain(unhingedHitLife);
                     double recoupLife = conn.LifeRecoup.Take(now);
                     // Flask recovery alone may pass Low Life under Petrified Blood. Every other source, leech included,
                     // stops at the boundary; leech instances stay alive, but their recovery above Low Life is ignored.
                     double nonFlaskLife = (zealotsOath ? 0 : lifeRate * seconds + periodicLife) + (zealotsOath ? 0 : fortificationLife)
                         + leeched.Life + (zealotsOath ? 0 : antiquarianLife) + (zealotsOath ? 0 : enduringCryLife + preventedLife) + recoupLife;
+                    if (!zealotsOath) nonFlaskLife += unhingedHitLife;
+                    // Vaal Pact: "Cannot Recover Life other than from Leech" — only leech recovers life here; the
+                    // regeneration, flask, recoup and other non-leech shares are blocked. Their Energy Shield
+                    // conversions under Zealot's Oath above still apply (the stats are not removed).
+                    if (vaalPact) { nonFlaskLife = leeched.Life; life = 0; }
+                    AdvanceTincturesLocked(conn, now, seconds, recoveryStats, out double tinctureManaDrain,
+                        out double tinctureLifeDrain, ref deactivatedTinctures);
                     uint afterNonFlask = PetrifiedBlood.RecoverLife(conn, lifeBefore, nonFlaskLife, ref lifeCarry, minimum: 1);
                     uint afterBurn = (uint)Math.Max(1, (long)afterNonFlask - lifeBurn);
-                    conn.PlayerLife = lifeAfter = RecoveryPool.Advance(afterBurn, conn.PlayerUnreservedLife, life, ref flaskCarry);
+                    if (tinctureLifeDrain > 0)
+                        afterBurn = RecoveryPool.Advance(afterBurn, lifeCap, -tinctureLifeDrain, ref conn.TinctureEffects.LifeBurnCarry, minimum: 1);
+                    conn.PlayerLife = lifeAfter = RecoveryPool.Advance(afterBurn, lifeCap, life, ref flaskCarry);
+                    if (conn.BladefallTrarthus is { PaysLife: true, Ended: false, OutOfLife: false } blades)
+                    {
+                        uint payment = Lifetap.PayOngoingLife(lifeAfter, blades.CostPerMinute * seconds / 60,
+                            ref blades.LifeCostCarry, out blades.OutOfLife);
+                        conn.PlayerLife = lifeAfter -= payment;
+                    }
                     // Trap degeneration can kill; keep the same current-owner recovery and death publication gates.
                     if (lifeTrap > 0 && !HardcoreProgressBlocked(conn))
                     {
-                        conn.PlayerLife = lifeAfter = (uint)Math.Max(0, (long)lifeAfter - lifeTrap);
+                        conn.PlayerLife = lifeAfter = VaalImmortalCallLife(conn, (uint)Math.Max(0, (long)lifeAfter - lifeTrap), now);
                         if (trapDeath = lifeAfter == 0) { conn.InvalidateIncomingHits(); ClearAntiquarianOnDeath(conn); }
                         RecordHardcoreDeath(conn);
                     }
@@ -890,17 +1351,20 @@ public static partial class Game
                     if (InGracePeriod(conn)) pbLoss = 0;
                     if (pbLoss > 0 && lifeAfter > 0 && !HardcoreProgressBlocked(conn))
                     {
-                        conn.PlayerLife = lifeAfter = (uint)Math.Max(0, (long)lifeAfter - (long)Math.Round(pbLoss, MidpointRounding.AwayFromZero));
+                        conn.PlayerLife = lifeAfter = VaalImmortalCallLife(conn,
+                            (uint)Math.Max(0, (long)lifeAfter - (long)Math.Round(pbLoss, MidpointRounding.AwayFromZero)), now);
                         if (pbDeath = lifeAfter == 0) { conn.InvalidateIncomingHits(); ClearAntiquarianOnDeath(conn); }
                         RecordHardcoreDeath(conn);
                     }
                     bool survived = CompleteResourceRecoveryLocked(conn, recoveryFrom, now, recoveryStats,
-                        mana + manaRate * seconds + leeched.Mana - BladefallManaSpent(conn, seconds), manaBefore, manaCap, ref manaCarry);
+                        mana + manaRate * seconds + leeched.Mana - BladefallManaSpent(conn, seconds) - tinctureManaDrain, manaBefore, manaCap, ref manaCarry);
                     lifeAfter = conn.PlayerLife;
+                    if (survived) CheckTinctureResourceDeactivationLocked(conn, now, recoveryStats, ref deactivatedTinctures);
                     // The once-per-transition Loyalty triggers: Energy Shield Recharge started, Low Life reached.
                     lock (conn.Monsters) LoyaltyResourceStateLocked(conn, recoveryStats, now);
                     if (!survived)
                     {
+                        DeactivateAllTincturesOnDeathLocked(conn, now, recoveryStats, ref deactivatedTinctures);
                         ailmentDeathEpoch = conn.IncomingHitEpoch; dead = true;
                         lifeCarry = manaCarry = burnCarry = trapCarry = flaskCarry = 0; manaAfter = manaBefore;
                     }
@@ -919,7 +1383,7 @@ public static partial class Game
                             (pbRateChanged, pbRateBlocked) = (true, recoveryBlocked);
                         }
                         manaAfter = conn.PlayerMana;
-                        leech.ClearFull(now, lifeAfter >= conn.PlayerUnreservedLife, manaAfter >= manaCap,
+                        leech.ClearFull(now, lifeAfter >= lifeCap, manaAfter >= manaCap,
                             conn.EnergyShield.Current >= conn.EnergyShield.Maximum);
                     }
                 }
@@ -932,9 +1396,16 @@ public static partial class Game
             if (ailmentDeathEpoch is int lethalEpoch)
                 await PlayerDiedAtEpoch(remote, stream, ciphers, conn,
                     trapDeath ? "0x0055 lethal trap degeneration"
-                        : pbDeath ? "0x0055 Petrified Blood life loss" : "0x0055 lethal elemental ailment", lethalEpoch);
+                        : pbDeath ? "0x0055 Petrified Blood life loss" : "0x0055 lethal resource loss", lethalEpoch,
+                    deathKind: InstanceProtocol.DeathKindDegen);
             if (!PlayerUpdatesCurrent(conn, updates)) return;
             await SendPlayerEnergyShield(remote, stream, ciphers, conn);
+            if (!PlayerUpdatesCurrent(conn, updates)) return;
+            if (deactivatedTinctures is { Count: > 0 })
+                await SendTinctureBarInactive(remote, stream, ciphers, conn, deactivatedTinctures);
+            if (conn.TinctureEffects.DrainPendingAdjacentCharges() is { Count: > 0 } adjacentFlaskCharges)
+                await SendTinctureAdjacentFlaskCharges(remote, stream, ciphers, conn, adjacentFlaskCharges);
+            await PublishFlaskChanges(remote, stream, ciphers, conn);
             if (!PlayerUpdatesCurrent(conn, updates)) return;
             if (dead)
             {
@@ -948,13 +1419,13 @@ public static partial class Game
                 continue;
             }
             if (rf is not null && lifeAfter == 1 && conn.EnergyShield.Current == 0)
-                await EndRighteousFire(remote, stream, ciphers, conn, "one life and no energy shield");
+                await EndRighteousFire(remote, stream, ciphers, conn, "one life and no energy shield", rf);
             if (!PlayerUpdatesCurrent(conn, updates)) return;
-            if ((lifeAfter != lifeBefore || instantLifeChanged) && ailmentDeathEpoch is null) await SendWorldRecord(remote, stream, ciphers, conn, PlayerId, InstanceProtocol.LifeUpdate(PlayerId, lifeAfter, conn.PlayerReservedLife), null);
+            if ((lifeAfter != lifeBefore || instantLifeChanged) && ailmentDeathEpoch is null) await SendWorldRecord(remote, stream, ciphers, conn, PlayerId, PlayerLifeUpdate(conn), null);
             if (!PlayerUpdatesCurrent(conn, updates)) return;
             if (manaAfter != manaBefore || instantManaChanged) await SendPlayerMana(remote, stream, ciphers, conn, null);
             if (!PlayerUpdatesCurrent(conn, updates)) return;
-            bool lifeFull = lifeAfter == conn.PlayerUnreservedLife, manaFull = manaAfter == manaCap;
+            bool lifeFull = lifeAfter == LifeCap(conn), manaFull = manaAfter == manaCap;
             lock (conn.Monsters)
             {
                 if (!PlayerUpdatesCurrent(conn, updates)) return;
@@ -962,7 +1433,7 @@ public static partial class Game
                 ended = conn.FlaskEffects.KeepRunning(ended, lifeFull, manaFull, now);
             }
             if (ended.Count > 0)
-                await EndFlaskEffects(remote, stream, ciphers, conn, ended, $"life {lifeAfter}/{conn.PlayerMaxLife}, mana {manaAfter}/{manaCap}");
+                await EndFlaskEffects(remote, stream, ciphers, conn, ended, $"life {lifeAfter}/{LifeCap(conn)}, mana {manaAfter}/{manaCap}");
             if (!PlayerUpdatesCurrent(conn, updates)) return;
         }
     }
@@ -974,6 +1445,7 @@ public static partial class Game
         FortificationOf(conn).TakeRecovery(now);
         conn.Antiquarian.TakeRecovery(now);
         conn.EnduringCryRecovery.Take(now);
+        conn.Unhinged.HitRecovery.Take(now);
         conn.LifeRecoup.Take(now);
         DiscardResourceLoadingRecovery(conn, now);
     }
@@ -984,26 +1456,84 @@ public static partial class Game
         foreach (var e in ended)
             if (FlaskBuffs && e.Buff != 0) await SendWorldRecord(remote, stream, ciphers, conn, PlayerId, InstanceEntities.RemoveBuff(PlayerId, e.Buff), $"0x01c2 player buff {e.Buff}: flask {e.Slot} effect ends ({why})");
             else Console.WriteLine($"[gateway] {remote} flask {e.Slot} effect ends ({why})");
+        // A life, mana or hybrid flask's "during effect" mods end with its recovery.
+        bool changed;
+        lock (conn.Monsters)
+        {
+            changed = conn.RecoveryFlaskStats.Prune(conn.FlaskEffects);
+            if (changed) RecomputePoolsAndSpeed(conn);
+        }
+        if (changed)
+        {
+            Console.WriteLine($"[gateway] {remote} recovery flask during effect ends ({why})");
+            await SendCharacterStats(remote, stream, ciphers, conn, "recovery flask effect ended");
+        }
+    }
+
+    // Each entry grants more or less damage to this fire area DoT once its support is admitted.
+    static readonly string[] RighteousFireSupportMore =
+    [
+        "support_burning_damage_+%_final", "support_gem_elemental_damage_+%_final",
+        "support_area_concentrate_area_damage_+%_final", "support_efficacy_damage_over_time_+%_final",
+        "support_rapid_decay_damage_over_time_+%_final", "support_reduced_duration_damage_+%_final",
+        "cast_on_damage_taken_damage_+%_final",
+    ];
+
+    static double RighteousFireEnemyDps(ClientState conn, RighteousFireState rf,
+        IReadOnlyDictionary<uint, int> player, IReadOnlyDictionary<uint, int> own)
+    {
+        int Own(string name) => own.GetValueOrDefault(Stats.Key(name)!.Value);
+        double Combined(string name)
+        {
+            uint key = Stats.Key(name)!.Value;
+            return (double)player.GetValueOrDefault(key) + own.GetValueOrDefault(key);
+        }
+        if (DamageStats.Prohibited(DamageType.Fire, Own)) return 0;
+        double basis = (conn.PlayerMaxLife * (double)rf.DamagePctPerMinute
+            + conn.Pools.EnergyShield * (double)rf.EnergyShieldDamagePctPerMinute) / 6000;
+        double increased = Combined("damage_+%") + Combined("fire_damage_+%") + Combined("elemental_damage_+%")
+            + Combined("damage_over_time_+%") + Combined("fire_damage_over_time_+%") + Combined("burn_damage_+%")
+            + Combined("area_damage_+%") + Combined("righteous_fire_damage_+%");
+        double dps = basis * Math.Max(0, 100 + increased) / 100;
+        foreach (string stat in RighteousFireSupportMore) dps *= Math.Max(0, 1 + Own(stat) / 100d);
+        double dotMultiplier = Combined("dot_multiplier_+") + Combined("fire_dot_multiplier_+");
+        dps = dps * Math.Max(0, 100 + dotMultiplier) / 100;
+        int deliriumMore = player.GetValueOrDefault(Stats.Key("delirium_aura_damage_over_time_+%_final")!.Value);
+        return dps * Math.Max(0, 1 + deliriumMore / 100d) * ChargeDamageMore(player);
     }
 
     // Righteous Fire's damage to the hostile monsters within its radius for one tick, with their aura buff on while they
     // are inside.
-    public static async Task BurnAround(string remote, NetworkStream stream, ConnectionCiphers ciphers, ClientState conn, RighteousFireState rf, double seconds)
+    public static Task BurnAround(string remote, NetworkStream stream, ConnectionCiphers ciphers, ClientState conn, RighteousFireState rf, double seconds) =>
+        BurnAround(remote, stream, ciphers, conn, rf, seconds, null);
+
+    static async Task BurnAround(string remote, NetworkStream stream, ConnectionCiphers ciphers, ClientState conn,
+        RighteousFireState rf, double seconds, double? tickEnd)
     {
-        double now = conn.Clock.Elapsed.TotalSeconds;
-        double perSecond = (conn.PlayerMaxLife * (double)rf.DamagePctPerMinute + conn.Pools.EnergyShield * (double)rf.EnergyShieldDamagePctPerMinute) / 6000.0;
-        var playerStats = CharacterPlayerStats(conn);
-        if (Stats.Key("delirium_aura_damage_over_time_+%_final") is uint moreDot)
-            perSecond *= Math.Max(0, 1 + playerStats.GetValueOrDefault(moreDot) / 100.0);
-        perSecond *= ChargeDamageMore(playerStats);
-        var damageOverTime = new SkillDamageContext(SkillHitKind.Spell, playerStats)
-            .OverTime(new DamageOverTime(DamageType.Fire, perSecond, seconds));
+        if (!CurrentGameWork) return;
         var hits = new List<(uint Id, SpawnedMonster M, uint Life, int Damage)>();
-        var entered = new List<(uint Id, ushort Buff)>();
+        var entered = new List<(uint Id, SpawnedMonster M, ushort Buff)>();
         var left = new List<(uint Id, ushort Buff)>();
         using (ProjectileMutation(conn))
         {
-            now = ProjectileWorldTime(conn);
+            if (!CurrentGameWork) return;
+            if (CurrentRighteousFireSkillLocked(conn, rf) is not { } supported)
+            {
+                if (PlanRighteousFireDetachLocked(conn, rf) is { } stale)
+                    QueueRighteousFireCleanupLocked(conn, stale, "stale Righteous Fire consumer retired");
+                return;
+            }
+            double now = ProjectileWorldTime(conn);
+            double perSecond;
+            Dictionary<uint, int> playerStats;
+            using (new PlayerStatScope(conn, fresh: true))
+            {
+                playerStats = CharacterPlayerStats(conn);
+                perSecond = RighteousFireEnemyDps(conn, rf, playerStats, supported.Stats);
+            }
+            perSecond *= RighteousFireTimedSupportFactor(rf, tickEnd ?? now, seconds);
+            var damageOverTime = new SkillDamageContext(SkillHitKind.Spell, playerStats)
+                .OverTime(new DamageOverTime(DamageType.Fire, perSecond, seconds));
             var here = conn.Walk.Position(now);
             foreach (var (id, m) in conn.Monsters)
             {
@@ -1013,7 +1543,11 @@ public static partial class Game
                     if (rf.Auras.Remove(id, out ushort gone)) left.Add((id, gone));
                     continue;
                 }
-                if (!rf.Auras.ContainsKey(id)) { rf.Auras[id] = conn.NextBuff; entered.Add((id, conn.NextBuff++)); }
+                if (!rf.Auras.ContainsKey(id))
+                {
+                    rf.Auras[id] = conn.NextBuff;
+                    entered.Add((id, m, conn.NextBuff++));
+                }
                 var (damage, carry) = MonsterBurn(m, damageOverTime, seconds, now);   // its fire resistance, its shock
                 m.Burn = carry;
                 if (damage == 0) continue;
@@ -1031,17 +1565,31 @@ public static partial class Game
                 if (stageStarts) CommitBossStage(remote, stream, ciphers, conn, id, m, now);
             }
         }
-        foreach (var (id, buff) in entered)
-            await SendWorldRecord(remote, stream, ciphers, conn, id, InstanceEntities.AddBuff(id, buff, RighteousFireAuraBuffRow, PlayerId, rf.Skill, visual: rf.AuraVisual), null);
+        foreach (var (id, m, buff) in entered)
+        {
+            byte[] add = InstanceEntities.AddBuff(id, buff, RighteousFireAuraBuffRow, PlayerId,
+                rf.Skill, visual: rf.AuraVisual);
+            await SendWorldRecord(remote, stream, ciphers, conn, id, add, null, atGate: () =>
+            {
+                lock (conn.Monsters)
+                    return RighteousFireCurrentLocked(conn, rf)
+                        && conn.Monsters.GetValueOrDefault(id) is { } current
+                        && ReferenceEquals(current, m)
+                        && !current.Dead && current.Life > 0
+                        && rf.Auras.TryGetValue(id, out ushort currentBuff)
+                        && currentBuff == buff
+                        ? add : null;
+            });
+        }
         foreach (var (id, buff) in left)
             await SendWorldRecord(remote, stream, ciphers, conn, id, InstanceEntities.RemoveBuff(id, buff), null);
         foreach (var (id, m, life, damage) in hits)
         {
             if (life == 0)
                 await SendWorldRecord(remote, stream, ciphers, conn, id, InstanceEntities.StatsUpdate(id, [(StatKeys.HideMiniLifeBar, 1)]), null);
-            await SendWorldRecord(remote, stream, ciphers, conn, id, InstanceProtocol.LifeUpdate(id, life),
+            await SendWorldRecord(remote, stream, ciphers, conn, id, InstanceProtocol.LifeUpdate(id, life, u2c: DotDeathKind(m, life)),
                 life == 0 ? $"0x01b1 monster 0x{id:x} ({m.Label}) burnt to death by Righteous Fire" : null);
-            if (life == 0) await MonsterKilled(remote, stream, ciphers, conn, id, m);
+            if (life == 0) await MonsterKilled(remote, stream, ciphers, conn, id, m, byHit: false);
         }
     }
 
@@ -1084,7 +1632,7 @@ public static partial class Game
             DamageType.Chaos => conn.Pools.ChaosResistance,
             _ => 0,
         };
-        return type == DamageType.Physical ? modifier : modifier + ResistancePenalty(conn);
+        return type == DamageType.Physical ? modifier : modifier + ResistancePenalty(conn) + PlayerScorchedResistance(conn, type);
     }
 
     // The per-type maximum from Character.ot's 75 plus the passive/gear maximum-resistance modifiers, hard-capped at 90.
@@ -1098,14 +1646,20 @@ public static partial class Game
     };
 
     // Damage immunities as the damage model sees them, from the same sources the panel's "Immune to X" rows use.
-    public static HashSet<DamageType> PlayerImmunities(ClientState conn)
+    public static HashSet<DamageType> PlayerImmunities(ClientState conn) => PlayerImmunities(conn, null);
+
+    public static HashSet<DamageType> PlayerImmunities(ClientState conn, IReadOnlyDictionary<uint, int>? prepared)
     {
         if (InGracePeriod(conn)) return [.. Enum.GetValues<DamageType>()];
         var baseStats = new Dictionary<uint, int>();
-        foreach (var (key, value) in BaseStats(conn)) baseStats[key] = value;
-        lock (conn.Monsters)
-            foreach (var (key, value) in conn.PlayerStats) baseStats[key] = baseStats.GetValueOrDefault(key) + value;
-        var result = DamageImmunities.From(name => Stats.Key(name) is uint key ? baseStats.GetValueOrDefault(key) : 0);
+        if (prepared is null)
+        {
+            foreach (var (key, value) in BaseStats(conn)) baseStats[key] = value;
+            lock (conn.Monsters)
+                foreach (var (key, value) in conn.PlayerStats) baseStats[key] = baseStats.GetValueOrDefault(key) + value;
+            prepared = baseStats;
+        }
+        var result = DamageImmunities.From(name => Stats.Key(name) is uint key ? prepared.GetValueOrDefault(key) : 0);
         if (conn.Clock.Elapsed.TotalSeconds < conn.PhysicalImmunityUntil) result.Add(DamageType.Physical);
         return result;
     }
@@ -1119,7 +1673,7 @@ public static partial class Game
         bool fullLife, fullEnergyShield, hitRecently;
         lock (conn.Monsters)
         {
-            fullLife = conn.PlayerLife > 0 && conn.PlayerLife >= conn.PlayerMaxLife;
+            fullLife = CountsAsFullLife(conn.PlayerLife, conn.PlayerMaxLife, SelfCurseConditionInputs(conn));
             fullEnergyShield = conn.PlayerLife > 0 && conn.EnergyShield.Full;
             hitRecently = now - conn.LastEnemyHitAt <= RecentlySeconds;
         }
@@ -1170,7 +1724,7 @@ public static partial class Game
             if (conn.PlayerLife > 0) return;
             conn.InvalidateIncomingHits();
             LeechOf(conn).Clear(conn.Clock.Elapsed.TotalSeconds);
-            conn.PlayerLife = conn.PlayerUnreservedLife;
+            conn.PlayerLife = LifeCap(conn);
             conn.EnergyShield.SetMaximum(conn.Pools.EnergyShield, refill: true);
             conn.HitRecovery.Clear();
             conn.Ward.SetMaximum(conn.Pools.Ward); conn.Ward.Restore();
@@ -1190,9 +1744,23 @@ public static partial class Game
             await GameEvents.RunResurrected(conn);
             return;
         }
+        if (!inTown && MapCheckpointExit(conn) is { } exit)
+        {
+            // The area the map was entered from is remade on the next entry (a town or a hideout) and an empty instance is
+            // gone six minutes after its last player leaves, so the instance the device recorded may be gone: Auth refuses
+            // that transfer ("instance N unavailable in this league") and leaves the dead player in the map (live
+            // 2026-11-18, the Simulacrum). Then enter a new instance of that area by its device, as the portal back does
+            // (PortalsFeature.ReturnTransfer): it is seed 1, so the cell is the same, and the run's portals follow there.
+            if (exit.Instance != 0 && AreaInstances.RecreatedOnEntry(exit.Area)
+                && await AreaInstances.Gone(conn, exit.Area, exit.Instance))
+                exit = exit with { Instance = 0 };
+            await ChangeArea(remote, stream, ciphers, conn, exit, "resurrect at checkpoint: out of the map, where it was entered from");
+            await GameEvents.RunResurrected(conn);
+            return;
+        }
         // Revive first: a teleport sent while the player is dead left them where they died (live 2026-10-17).
-        await SendWorldRecord(remote, stream, ciphers, conn, PlayerId, InstanceProtocol.LifeUpdate(PlayerId, conn.PlayerLife, conn.PlayerReservedLife),
-            $"0x01b1 player revived with {conn.PlayerMaxLife} life");
+        await SendWorldRecord(remote, stream, ciphers, conn, PlayerId, PlayerLifeUpdate(conn),
+            $"0x01b1 player revived with {conn.PlayerLife} life");
         await SendPlayerMana(remote, stream, ciphers, conn, $"0x01b1 player mana {conn.PlayerMana}");
         // Death may have published false full-pool conditions while the player ticker kept its pre-death chance.
         // Publish the restored life/ES conditions explicitly even when that cached chance is unchanged.
@@ -1210,6 +1778,15 @@ public static partial class Game
             "0x01b3 player hide_mini_life_bar = 0");
         await GameEvents.RunResurrected(conn);
     }
+
+    // "Resurrect at Checkpoint" in a map leaves it for where it was entered from, the map device's area (the hideout),
+    // where its portals stand; "Resurrect in Town" still goes to the last town (the official servers, 3.30.0b; issue #1002). Null outside
+    // maps: there the checkpoint is in the area.
+    public static PendingTransfer? MapCheckpointExit(ClientState conn) =>
+        MapDevice.ForInstance(conn) is { } map && (map.ReturnTo ?? map.Entrance) is { } origin
+            ? new PendingTransfer(origin.Area, origin.Instance, false, ArriveAt: (origin.X, origin.Y))
+            : MapDevices.Value.IsMapArea(conn.Layout.Hash) && HomeHideout(conn) is { } hideout
+                ? new PendingTransfer(hideout.AreaHash16, 0, false, AtWaypoint: true) : null;
 
     // The player in its class: the Characters.dat row's object type (Metadata/Characters/StrInt/StrInt for the Templar), model
     // (AOFile), class byte (IntegerId), attributes and unarmed attack; the name is the character's.
@@ -1237,12 +1814,14 @@ public static partial class Game
         // The new player object starts with exactly these (PlayerStatsWithCleared clears from here).
         lock (conn.Monsters) conn.SentStatKeys = [.. statList.Select(s => s.Item1), .. weaponStats.Select(s => s.Item1)];
         int reservedMana = ReservedMana(conn);
+        int reservedLife = ReservedLife(conn);
         bool washedUp = conn.ArriveAt is null && conn.CameFrom is null && !conn.ArriveAtWaypoint
             && TutorialObjects.ShouldStartWashedUp(layout.Id, ItemsOf(conn).StartWeapon is not null,
                 () => CharacterSaves.Load(CharacterName(conn))?.Tutorial);
         var player = new PlayerObject(string.IsNullOrEmpty(name) ? "Exile" : name, ClassIndex: PackedClass(conn), GridX: layout.SpawnX, GridY: layout.SpawnY, Life: conn.PlayerLife, EnergyShield: conn.EnergyShield.Current,
             Mana: (uint)Math.Min(conn.PlayerMana, (uint)Math.Max(0, (int)pools.Mana - reservedMana)), ManaReserved: (uint)reservedMana,
-            Experience: conn.Experience, LifeReserved: conn.PlayerReservedLife,
+            LifeReserved: (uint)reservedLife,
+            Experience: conn.Experience,
             AnimatedObject: WornMorph(conn)?.Model ?? Environment.GetEnvironmentVariable("Game_PLAYER_AO") ?? cls.AnimatedObject,
             Skills: [.. PlayerDefaultSkills(conn, weaponStats, stats), .. GemSkills(conn, [.. weaponStats, .. statList], characterInputs, panelSources!)], Stats: [.. weaponStats, .. statList],
             Equipped: Looks(conn, PlayerInventories.For(string.IsNullOrEmpty(name) ? "Exile" : name, ItemsFor(conn))),
@@ -1270,6 +1849,7 @@ public static partial class Game
         RestoreFortification(conn);
         PrepareHideoutWaypoint(conn);
         PrepareKaruiBridgeGates(conn);
+        DepravedTrinity.ConfigureRoutes(conn);
         var (layout, name, classRow) = (conn.Layout, conn.Character, conn.ClassRow);
         var cls = SkillsFor(conn).ClassFor(classRow);
         uint type = InstanceEntities.ObjectTypeHash(cls.ObjectType);
@@ -1299,18 +1879,18 @@ public static partial class Game
         // The player's inventories (id = row + 1), needed by UI built on entering (flask bar → row 11), with the character's items.
         var items = PlayerInventories.For(string.IsNullOrEmpty(name) ? "Exile" : name, ItemsFor(conn));
         if (ItemsFor(conn).Error is not null) Console.WriteLine($"[gateway] items: {ItemsFor(conn).Error}");
-        foreach (var slot in InstanceInventories.PlayerDefaults)
+        foreach (var row in InstanceInventories.PlayerDefaults)
         {
+            var slot = GameEvents.ResolveInventorySlot(conn, row);
             var inside = items.Items(slot.Row);
             messages.Add(($"0x00c0 inventory {PlayerInventories.InventoryId(slot.Row)} row {slot.Row}" + (inside.Count > 0 ? $" items {inside.Count}" : ""),
                 InstanceInventories.AddInventory(PlayerInventories.InventoryId(slot.Row), slot, items: inside)));
         }
-        for (int preset = 0; preset < conn.AtlasPassives.Length; preset++)
-            messages.Add(($"0x003d atlas passive preset {preset} ({conn.AtlasPassives[preset].Count}/{conn.AtlasPassivePoints} points)",
-                AtlasSlots(conn, preset)));
+        messages.AddRange(AtlasPresetMessages(conn, "player"));
         if (ExtraPlayerMessages is { } extra)
             foreach (var (log, message) in extra(conn))
                 messages.Add((log, message));
+        messages.AddRange(GameEvents.RunBeforeEnterMessages(conn));
         var (passives, passivesLabel) = PassivesMessage(conn);
         messages.Add((passivesLabel, passives));
         // Area transitions. Like the player they are queued by the world and created when 0x21 activates it.
@@ -1330,8 +1910,8 @@ public static partial class Game
         {
             var tabs = PersonalStashOf(conn).Records((int)StashSelectAffinity);
             bool secondSet = PlayerInventories.For(string.IsNullOrEmpty(name) ? "Exile" : name, ItemsFor(conn)).WeaponSet == 1;
-            messages.Add(($"0x0021 enter area, {tabs.Count} stash tab(s), last {PersonalStashOf(conn).LastTab}, weapon set {(secondSet ? 2 : 1)}",
-                InstanceProtocol.EnterArea(tabs, secondSet)));
+            messages.Add(($"0x0021 enter area, {tabs.Count} stash tab(s), last {PersonalStashOf(conn).LastTab}, weapon set {(secondSet ? 2 : 1)}, frame {FrameMs} ms",
+                InstanceProtocol.EnterArea(tabs, secondSet, FrameMs)));
             messages.AddRange(GameEvents.RunEnterMessages(conn));
             // The contents of every stash tab with currency in it (stackable items), as 0xc7 would send them (0xc0, no 0xc8:
             // the panel is not open). The client checks a shop price against the currency it knows of, the inventory's and
@@ -1395,6 +1975,11 @@ public static partial class Game
             else await Send(remote, stream, ciphers, bytes, label);
         // An area change creates a new player object, so the running auras' buffs must be put on it again.
         await SendOwnAuraChanges(remote, stream, ciphers, conn, replay: true);
+        await SendPhysicalAegis(remote, stream, ciphers, conn);
+        await SendUnhinged(remote, stream, ciphers, conn);
+        await SendAvatarOfFire(remote, stream, ciphers, conn);
+        await SendHerEmbrace(remote, stream, ciphers, conn);
+        await SendElusive(remote, stream, ciphers, conn);
         if (conn.PeerTemplate is { WashedUp: true })
             CharacterSaves.ChangeTutorial(CharacterName(conn), tutorial => tutorial with { WakeUpShown = true });
     }

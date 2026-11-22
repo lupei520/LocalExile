@@ -40,7 +40,10 @@ public static partial class Game
                 conn.LockstepHold.Update((here.X + dx, here.Y + dy));
                 conn.LockstepSkill.Update((here.X + dx, here.Y + dy));
                 if (conn.ChannelSkill != 0 && conn.LockstepSkill.Channel == conn.ChannelSkillSequence)
+                {
                     conn.LastChannelUpdateAt = conn.Clock.Elapsed.TotalSeconds;
+                    SnipeAimedAt(conn, (here.X + dx, here.Y + dy));
+                }
             }
             else if (id == InstanceProtocol.LockstepMoveStopId)
             {
@@ -67,8 +70,10 @@ public static partial class Game
     }
 
     // A channelled skill starts once and runs until the release; anything else repeats while the button stays down.
+    // A native channelled totem skill (Holy Flame Totem) is placed with a single cast by its owner, not channelled.
     static bool LockstepRepeats(ClientState conn, ushort skill) =>
-        !(GemSkillEffects(conn).FirstOrDefault(g => g.Id == skill) is { Name: not null } gem && SkillsFor(conn).IsChannelled(gem.Effect));
+        !(GemSkillEffects(conn).FirstOrDefault(g => g.Id == skill) is { Name: not null } gem
+            && SkillsFor(conn).IsChannelled(gem.Effect) && !IsTotemSkill(conn, skill));
 
     static ushort NextLockstepSequence(ClientState conn)
     {
@@ -79,6 +84,7 @@ public static partial class Game
     // A Move can cancel at either end of a spell. A different spell can replace it only early; a held repeat waits.
     public static bool LockstepPlayerFree(ClientState conn, double at)
     {
+        if (!MeleeRepeatAllowsMove(conn, at)) return false;
         if (at >= conn.LockstepBusyUntil) return true;
         if (!conn.LockstepClient || conn.LockstepCastWindow is not { } cast) return false;
         if (conn.LockstepHold.Active)
@@ -124,6 +130,7 @@ public static partial class Game
                 ended = channel;
                 conn.ChannelSkill = 0;
                 conn.ChannelGeneration++;
+                SnipeWakeChannel(conn);
             }
             // Readiness belongs to the client's frame. Projectile time may already be ahead of it; using that
             // clock can start a Move before pickup completion, whose cleanup then discards the new path.
@@ -159,6 +166,7 @@ public static partial class Game
                     && PlaceLockstepPlayerMove(conn, due, at) is { } placed)
                 {
                     (target, from) = (due, placed);
+                    CancelMeleeRepeats(conn, at);
                     action = Interlocked.Increment(ref conn.ActionCount);
                     conn.ChannelSkill = 0;
                     conn.LockstepCastWindow = null;
@@ -245,6 +253,7 @@ public static partial class Game
         var (here, aim) = PlaceLockstepAttack(conn, attack, at);
         string walkUp = attack.Open ? $"walks up to ({conn.Walk.Destination.X}, {conn.Walk.Destination.Y})"
             : attack.Decided.Result is null ? "no path" : "swings at once";
+        conn.Performance.Count(attack.Open ? "lockstep use walks up" : attack.Decided.Result is null ? "lockstep use no path" : "lockstep use swings at once");
         Console.WriteLine($"[gateway] {remote} lockstep skill 0x{use.SkillId:x4} seq 0x{use.Sequence:x4} on 0x{use.TargetId:x} at {at:0.000}: " +
             $"player ({here.X}, {here.Y}), monster ({aim.X}, {aim.Y}), distance {Dist(here, aim):0.0}; {walkUp}");
         return InstanceProtocol.ActionStarted(PlayerId, here.X, here.Y, aim.X, aim.Y, use.SkillId, use.Sequence, use.Flags,
@@ -305,7 +314,7 @@ public static partial class Game
                 () => LockstepAttackCutIn(conn, skill, sequence) + conn.LockstepActionTail)
             {
                 GroundTarget = aim,
-                GroundAttackSeconds = () => LockstepAttackSeconds(conn, skill),
+                GroundAttackSeconds = () => LockstepAttackSeconds(conn, skill, sequence),
             };
         }
         try
@@ -358,6 +367,17 @@ public static partial class Game
     {
         if (GemSkillEffects(conn).FirstOrDefault(g => g.Id == skill) is { Name: not null } gem)
         {
+            var supported = SupportedSkill(conn, skill);
+            var placed = PlacedKind(supported);
+            if (placed.Trap || placed.Mine)
+            {
+                var player = CharacterPlayerStats(conn);
+                return Math.Max(TickSeconds, PlacedThrowSeconds(
+                    n => GolemStat(supported.Stats, n) + GolemStat(player, n),
+                    placed.Mine, ChargesOf(conn).Effective(ChargeType.Frenzy)) / PlayerActionFactor(conn));
+            }
+            if (IsTotemSkill(conn, skill))
+                return Math.Max(TickSeconds, TotemPlacementSeconds(conn, skill, gem.Effect));
             if (SkillsFor(conn).IsChannelled(gem.Effect)) return 0;
             // The native spell duration divides the virtual base by cast speed (0x1419f1960).
             // The repeat counter restarts the same action (0x1419e6370); hold through every cast, not just its first.
@@ -383,7 +403,7 @@ public static partial class Game
             || Has("multistrike_damage_+%_final_on_second_repeat"))) return null;
         bool cannotCancelBeforeContact = Has("cannot_cancel_skill_before_contact_point");
         string ao = Environment.GetEnvironmentVariable("Game_PLAYER_AO") ?? SkillsFor(conn).ClassFor(conn.ClassRow).AnimatedObject;
-        var window = Animations.SpellMoveWindow(ao, WeaponProfileFor(conn, activeSet: true), CastAnimationKind.Projectile,
+        var window = Animations.SpellMoveWindow(ao, AnimationWeaponProfileFor(conn), CastAnimationKind.Projectile,
             start, duration / (1d + repeats), cannotCancelBeforeContact);
         return window is { } cast ? cast with
         {
@@ -394,9 +414,10 @@ public static partial class Game
     }
 
     // The attack time of a held attack skill, as its handler paces it (Attack, CastGemSkill).
-    static double LockstepAttackSeconds(ClientState conn, ushort skill) => skill == SkillCatalog.FirstSkillId
-        ? Math.Max(TickSeconds, WeaponFor(conn).AttackSeconds(CharacterPlayerStats(conn)) / PlayerActionFactor(conn))
-        : SupportedAttackSeconds(conn, skill);
+    // A dual-wielded use takes its own hand's time (AttackHands, from the use's sequence).
+    static double LockstepAttackSeconds(ClientState conn, ushort skill, ushort sequence) => skill == SkillCatalog.FirstSkillId
+        ? Math.Max(TickSeconds, DefaultAttackSeconds(conn, sequence, CharacterPlayerStats(conn)) / PlayerActionFactor(conn))
+        : SupportedAttackSeconds(conn, skill, sequence);
 
     // When, after a swing's start, the client lets a Move cut the attack short: its clip's lock_cancelling keyframe where
     // it has one, else its contact (live 2026-11-03, the first Move the client ran at once: a wand's 0.334 s into a
@@ -407,10 +428,10 @@ public static partial class Game
     // an attack gem's cut-in is taken as the attack1 contact's fraction of the attack (AttackContactDelay).
     public static double LockstepAttackCutIn(ClientState conn, ushort skill, ushort sequence = 0)
     {
-        double seconds = LockstepAttackSeconds(conn, skill);
+        double seconds = LockstepAttackSeconds(conn, skill, sequence);
         if (skill != SkillCatalog.FirstSkillId) return AttackContactDelay(conn, seconds, approach: false);
         string ao = Environment.GetEnvironmentVariable("Game_PLAYER_AO") ?? SkillsFor(conn).ClassFor(conn.ClassRow).AnimatedObject;
-        return Animations.DefaultAttackCutInSeconds(ao, WeaponProfileFor(conn, activeSet: true), sequence, seconds);
+        return Animations.DefaultAttackCutInSeconds(ao, AnimationWeaponProfileFor(conn), sequence, seconds);
     }
 
     // The walk-up is over: the swing began in the frame [start, end] (the order's own, or the step pass's goal frame), from

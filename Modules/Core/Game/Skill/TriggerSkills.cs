@@ -21,12 +21,18 @@ public static partial class Game
 
     public static string? TriggerOnlyReason(SupportedGem gem)
     {
+        if (GolemStat(gem.Stats, "cast_on_lose_cats_stealth") != 0)
+            return "this skill can only trigger when Cat's Stealth is lost";
         if (gem.Supports.Any(s => s.Effect.Id == "SupportCastWhenDamageTaken"))
             return "this skill can only trigger when damage is taken";
         if (GolemStat(gem.Stats, "cast_spell_on_linked_attack_crit") != 0)
             return "this skill can only trigger on a linked attack critical strike";
+        if (GolemStat(gem.Stats, "cast_spell_on_linked_melee_kill") != 0)
+            return "this skill can only trigger on a linked melee attack's kill";
         if (GolemStat(gem.Stats, "cast_spell_while_linked_skill_channelling") != 0)
             return "this skill can only trigger while a linked skill is channelled";
+        if (GolemStat(gem.Stats, "skill_triggered_by_snipe") != 0)
+            return "this skill can only be triggered by Snipe";
         if (GolemStat(gem.Stats, "spell_uncastable_if_triggerable") != 0
             || gem.Supports.Any(s => s.Effect.Added.Contains(36)))
             return "this trigger has no server executor; manual use is unavailable";

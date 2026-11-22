@@ -3,10 +3,50 @@ using GameServer.Core.Protocol.Instance;
 public static partial class Game
 {
     public static readonly GemSupports Supports = new();
+    static readonly Lazy<WornGrantedSkills> WornGrantedSkillCatalog =
+        new(() => new(Skills, Items.Mods));
+    static readonly Lazy<WornGrantedSkills> RuthlessWornGrantedSkillCatalog =
+        new(() => new(HardModeSkills.Value, HardModeItems.Value.Mods, ruthless: true));
+
     public sealed record SupportedGem(int Effect, int Level, int Quality, IReadOnlyList<GemSupports.Applied> Supports,
         Dictionary<uint, int> Stats, Item? SourceGem = null, bool RequirementsMet = true, bool Granted = false,
-        uint Host = 0, int Group = -1);
+        WornGrantedSkills.Grant? WornGrant = null, uint Host = 0, int Group = -1);
 
+    public sealed record PlayerSkillSource(ushort Id, int Effect, string Name, int Level, int Quality, uint Gem,
+        GemSkillIds.Gem Identity, Item? SourceGem, WornGrantedSkills.Grant? WornGrant,
+        PassiveGrantedSkills.Grant? PassiveGrant, bool Active);
+
+    /// <summary>
+    /// Source-identity owner for item grants in this connection's data mode. Later trigger, minion, aspect and
+    /// temporary-state owners should resolve their sources through this (and <see cref="AllWornGrantedSkillsOf"/>)
+    /// and validate retained work with <see cref="WornGrantedSkills.StillWorn"/>, never from a translated mod name.
+    /// </summary>
+    public static WornGrantedSkills WornGrantedSkillOwner(ClientState conn) =>
+        LeagueFor(conn).HardMode ? RuthlessWornGrantedSkillCatalog.Value : WornGrantedSkillCatalog.Value;
+
+    /// <summary>Every item-granted source currently present on the supplied equipment, including unsupported/triggered rows.</summary>
+    public static IReadOnlyList<WornGrantedSkills.Grant> AllWornGrantedSkillsOf(ClientState conn,
+        IReadOnlyList<(byte Row, InventoryItem Item)>? equipment = null) =>
+        WornGrantsFor(conn, equipment ?? ItemsOf(conn).EquipmentSnapshot());
+
+    /// <summary>
+    /// Item-granted active skills with an executor. Twister's exported manual flag is true even though its intrinsic
+    /// trigger owns admission; its Actor row is needed to receive the triggered action. Unsupported grants remain
+    /// available from <see cref="AllWornGrantedSkillsOf"/> but are not presented as usable Actor skills.
+    /// </summary>
+    public static IReadOnlyList<WornGrantedSkills.Grant> WornGrantedSkillsOf(ClientState conn,
+        IReadOnlyList<(byte Row, InventoryItem Item)>? equipment = null)
+    {
+        equipment ??= ItemsOf(conn).EquipmentSnapshot();
+        return [.. AllWornGrantedSkillsOf(conn, equipment).Where(g => !g.Support && g.ManuallyCast
+            && LeagueFor(conn).Rules.AllowsGemEffect(g.EffectId)
+            && (g.EffectId == UnhingeEffect || g.EffectId == MadnessEffect || IsDashEffect(g.EffectId)
+                || IsSummonBeastialCompanionEffect(g.EffectId) || g.EffectId == TwisterEffect || g.EffectId == CatStealthCryEffect
+                || g.EffectId == SnipeEffect || AuraCatalog.Supported(g.EffectId)
+                || GameEvents.GrantedSkillExecutable.For(conn).Any(accept => accept(conn, g.EffectId))))];
+    }
+
+    public static bool IsDashEffect(string? effectId) => effectId is "Dash" or "DashHardMode" or "DashArborix";
     public static SupportedGem SupportedSkill(ClientState conn, ushort skillId)
     {
         if (BuildScopeOf(conn) is not { } scope)
@@ -23,18 +63,18 @@ public static partial class Game
         rawSources.Enter();
         string name = CharacterName(conn);
         var equipment = requirements?.Equipment ?? ItemsOf(conn).EquipmentSnapshot();
-        var places = GemRequirementSnapshot.PlacesIn(equipment);
-        var active = places
-            .Where(p => ItemsFor(conn).ByHash(p.Gem.TypeHash) is not { } type ? !LeagueFor(conn).HardMode : LeagueFor(conn).Rules.AllowsGemBase(type.Id))
-            .SelectMany(p => ItemsFor(conn).GemEffects(p.Gem).Select(e => (Place: p, Effect: e))).ToList();
         var granted = GrantedSkillsOf(conn);
-        var ids = GemSkillIdsOf.GetOrAdd(name, _ => new GemSkillIds()).Assign(
-            [.. active.Select(g => new GemSkillIds.Gem(g.Place.ItemId, g.Place.Socket, g.Effect)),
-                .. granted.Select(g => new GemSkillIds.Gem(g.Host, 0, g.Effect))], GemSkillIdPool.Value);
-        int index = Enumerable.Range(0, ids.Count).FirstOrDefault(i => ids[i] == skillId, -1);
-        if (index < 0) return new(-1, 1, 0, [], []);
-        if (index >= active.Count) return GrantedSupportedSkill(conn, granted[index - active.Count]);
-        var selected = active[index];
+        var worn = WornGrantedSkillsOf(conn, equipment);
+        var inactive = requirements?.Inactive ?? InactiveItems.GetValueOrDefault(name);
+        var source = PlayerSkillSourcesAt(name, equipment, inactive, LeagueFor(conn), granted, worn)
+            .FirstOrDefault(s => s.Id == skillId);
+        if (source is null) return new(-1, 1, 0, [], []);
+        if (source.PassiveGrant is { } passive) return GrantedSupportedSkill(conn, passive);
+        if (source.WornGrant is { } itemGrant)
+            return WornSupportedSkill(conn, itemGrant, equipment, requirements);
+        var places = GemRequirementSnapshot.PlacesIn(equipment);
+        var selected = (Place: places.Single(p => p.ItemId == source.Identity.Host && p.Socket == source.Identity.Socket),
+            Effect: source.Effect);
         // Vaal source/support eligibility must not inherit an earlier equipment notification's cached pools.
         if (requirements is null && SkillsFor(conn).VaalBudget(selected.Effect, ItemsFor(conn).GemLevel(selected.Place.Gem)) is not null)
             requirements = CurrentGemRequirements(conn, equipment);
@@ -52,18 +92,22 @@ public static partial class Game
         var candidates = new List<GemSupports.Candidate>();
         foreach (var p in places.Where(p => p.ItemId == selected.Place.ItemId
             && GemSupports.LinkGroup(host, p.Socket) == group && GemRequirementsUnmetAt(conn, p.Gem, requirements) is null))
-            if (ItemsFor(conn).ByHash(p.Gem.TypeHash) is { } type && ItemsFor(conn).Gem(type) is { IsSupport: true } gem)
+            if (ItemsFor(conn).ByHash(p.Gem.TypeHash) is { } type && ItemsFor(conn).Gem(type) is { } gem)
             {
                 var variant = gem.Variant(p.Gem.GemVariant);
-                foreach (int effect in new[] { variant.Effect, variant.Effect2 }.Where(e => e >= 0))
-                    candidates.Add(new(effect, EffectiveGemLevel(conn, p.Gem, LocalBonus(p.Socket, p.Gem).Level),
+                if (gem.IsSupport)
+                    foreach (int effect in new[] { variant.Effect, variant.Effect2 }.Where(e => e >= 0))
+                        candidates.Add(new(effect, EffectiveGemLevel(conn, p.Gem, LocalBonus(p.Socket, p.Gem).Level),
+                            Quality(p.Socket, p.Gem), p.Socket));
+                else if (variant.Effect2 >= 0
+                    && Supports.Of(variant.Effect2) is { Support: true, Id: SnipeSupportEffect or GeneralsCrySupportEffect or "SupportBrandSupport" })
+                    candidates.Add(new(variant.Effect2, EffectiveGemLevel(conn, p.Gem, LocalBonus(p.Socket, p.Gem).Level),
                         Quality(p.Socket, p.Gem), p.Socket));
             }
         candidates.AddRange(Supports.ItemCandidates(host, ItemsFor(conn).Mods));
-        var weapon = equipment.Where(e => e.Row == PlayerInventories.Weapon1).Select(e => e.Item).FirstOrDefault();
-        int? weaponClass = weapon is null ? null : ItemsFor(conn).ByHash(weapon.Item.TypeHash)?.ClassRow;
-        var supports = Supports.Resolve(selected.Effect, candidates, SkillsFor(conn), weaponClass,
-            ItemsFor(conn).GemLevel(selected.Place.Gem));
+        candidates.AddRange(OffhandSupportsForMainHand(conn, skillId, selected.Place.ItemId, equipment, places, requirements));
+        var supports = ResolveEquippedSupports(conn, selected.Effect, ItemsFor(conn).GemLevel(selected.Place.Gem),
+            candidates, equipment, requirements?.Inactive ?? inactive, sourceIsGem: true);
         int Value(string stat) => Stats.Key(stat) is uint k ? supports.Sum(s => s.Stats.Where(v => v.Key == k).Sum(v => v.Value)) : 0;
         // "+1 to Supported <type> Skill Gems" (Awakened supports): every supported_*_skill_gem_level_+ counts, the
         // generic active-gem one included.
@@ -82,6 +126,127 @@ public static partial class Game
         int quality = Quality(selected.Place.Socket, selected.Place.Gem) + Value("supported_active_skill_gem_quality_%")
             + GemQualityBonus(conn, selected.Place.Gem);
         var own = SkillsFor(conn).EffectStats(selected.Effect, level, quality).ToDictionary(kv => kv.Item1, kv => kv.Item2);
+        ApplySupportStats(conn, own, supports);
+        if (Stats.Key(CrueltySupportedStat) is uint crueltyFlag && own.GetValueOrDefault(crueltyFlag) != 0
+            && CrueltyActivePct(conn, skillId) is int crueltyPct and > 0
+            && Stats.Key(CrueltyDotStat) is uint crueltyKey)
+            own[crueltyKey] = own.GetValueOrDefault(crueltyKey) + crueltyPct;
+        ApplyBloodAndSandMeleeStats(conn, selected.Effect, own);
+        if (SkillsFor(conn).IsAura(selected.Effect, supports.Select(s => s.Effect.Row)))
+            own[OwnAuraRestriction.BaseAura] = 1;
+        own[OwnAuraRestriction.Aura] = OwnAuraRestriction.IsAura(own) ? 1 : 0;
+        return new(selected.Effect, level, quality, supports, own, selected.Place.Gem,
+            inactive?.Contains(selected.Place.ItemId) != true
+                && GemRequirementsUnmetAt(conn, selected.Place.Gem, requirements) is null,
+            Host: selected.Place.ItemId, Group: group);
+    }
+
+    /// <summary>
+    /// The one ordered source list used by Actor publication, id assignment, support resolution, admission and restore:
+    /// socketed gems, worn-item grants, then passive grants.
+    /// </summary>
+    public static IReadOnlyList<PlayerSkillSource> PlayerSkillSourcesAt(string? character,
+        IReadOnlyList<(byte Row, InventoryItem Item)> equipment, IReadOnlySet<uint>? inactive, LeagueRuntime league,
+        IReadOnlyList<PassiveGrantedSkills.Grant> granted, IReadOnlyList<WornGrantedSkills.Grant> worn)
+    {
+        string name = string.IsNullOrEmpty(character) ? "Exile" : character;
+        var catalog = league.HardMode ? HardModeItems.Value : Items;
+        var gems = GemRequirementSnapshot.PlacesIn(equipment)
+            .Where(p => catalog.ByHash(p.Gem.TypeHash) is not { } type ? !league.HardMode : league.Rules.AllowsGemBase(type.Id))
+            .SelectMany(p => catalog.GemEffects(p.Gem).Select(effect => (Place: p, Effect: effect))).ToList();
+        var identities = new List<GemSkillIds.Gem>(gems.Count + worn.Count + granted.Count);
+        identities.AddRange(gems.Select(g => new GemSkillIds.Gem(g.Place.ItemId, g.Place.Socket, g.Effect)));
+        identities.AddRange(worn.Select(g => new GemSkillIds.Gem(g.Host, g.Socket, g.Effect, GemSkillIds.SourceKind.WornGrant)));
+        identities.AddRange(granted.Select(g => new GemSkillIds.Gem(g.Host, 0, g.Effect, GemSkillIds.SourceKind.PassiveGrant)));
+        var ids = GemSkillIdsOf.GetOrAdd(name, _ => new GemSkillIds()).Assign(identities, GemSkillIdPool.Value);
+        var result = new List<PlayerSkillSource>(identities.Count);
+        for (int i = 0; i < identities.Count; i++)
+        {
+            if (ids[i] is not ushort id) continue;
+            if (i < gems.Count)
+            {
+                var g = gems[i];
+                result.Add(new(id, g.Effect, catalog.GemName(g.Place.Gem), catalog.GemLevel(g.Place.Gem),
+                    g.Place.Gem.Quality, g.Place.Gem.TypeHash, identities[i], g.Place.Gem, null, null,
+                    inactive?.Contains(g.Place.ItemId) != true));
+            }
+            else if (i < gems.Count + worn.Count)
+            {
+                var g = worn[i - gems.Count];
+                result.Add(new(id, g.Effect, g.EffectId, g.Level, 0, 0, identities[i], null, g, null,
+                    inactive?.Contains(g.Host) != true));
+            }
+            else
+            {
+                var g = granted[i - gems.Count - worn.Count];
+                result.Add(new(id, g.Effect, g.EffectId, g.Level, 0, 0, identities[i], null, null, g, true));
+            }
+        }
+        return result;
+    }
+
+    static SupportedGem WornSupportedSkill(ClientState conn, WornGrantedSkills.Grant grant,
+        IReadOnlyList<(byte Row, InventoryItem Item)> equipment,
+        GemRequirementSnapshot? requirements)
+    {
+        // The accepted-use path cannot trust the last panel publication: requirements and support eligibility must
+        // come from the current equipment/attribute snapshot even when no stat update announced the change.
+        requirements ??= CurrentGemRequirements(conn, equipment);
+        var host = equipment.Single(e => e.Item.Id == grant.Host).Item.Item;
+        var local = ItemModStats.Local(host, ItemsFor(conn).Mods);
+        (int Level, int Quality) LocalBonus(int socket, Item gem) =>
+            SocketedGemBonuses.For(host, socket, gem, ItemsFor(conn), SkillsFor(conn), local, conn.Pools.Level);
+        int Quality(int socket, Item gem)
+        {
+            int colour = ItemsFor(conn).ByHash(gem.TypeHash) is { } type ? ItemsFor(conn).Gem(type)?.Colour ?? 0 : 0;
+            return gem.Quality + LocalBonus(socket, gem).Quality
+                + (colour is >= 1 and <= 3 && (int)host.Sockets[socket].Colour == colour ? 10 : 0);
+        }
+        var candidates = new List<GemSupports.Candidate>();
+        // Supports socketed in the granting host apply without link groups; an item-granted active is not a gem link.
+        foreach (var place in GemRequirementSnapshot.PlacesIn(equipment).Where(p => p.ItemId == grant.Host
+            && GemRequirementsUnmetAt(conn, p.Gem, requirements) is null))
+            if (ItemsFor(conn).ByHash(place.Gem.TypeHash) is { } type && ItemsFor(conn).Gem(type) is { IsSupport: true } gem)
+            {
+                var variant = gem.Variant(place.Gem.GemVariant);
+                foreach (int effect in new[] { variant.Effect, variant.Effect2 }.Where(e => e >= 0))
+                    candidates.Add(new(effect, EffectiveGemLevel(conn, place.Gem, LocalBonus(place.Socket, place.Gem).Level),
+                        Quality(place.Socket, place.Gem), place.Socket));
+            }
+        candidates.AddRange(Supports.ItemCandidates(host, ItemsFor(conn).Mods));
+        var supports = ResolveEquippedSupports(conn, grant.Effect, grant.Level, candidates, equipment,
+            requirements.Inactive, sourceIsGem: false);
+        var own = SkillsFor(conn).EffectStats(grant.Effect, grant.Level).ToDictionary(kv => kv.Item1, kv => kv.Item2);
+        ApplySupportStats(conn, own, supports);
+        if (SkillsFor(conn).IsAura(grant.Effect, supports.Select(s => s.Effect.Row)))
+            own[OwnAuraRestriction.BaseAura] = 1;
+        own[OwnAuraRestriction.Aura] = OwnAuraRestriction.IsAura(own) ? 1 : 0;
+        return new(grant.Effect, grant.Level, 0, supports, own,
+            RequirementsMet: !requirements.Inactive.Contains(grant.Host), WornGrant: grant);
+    }
+
+    static IReadOnlyList<GemSupports.Applied> ResolveEquippedSupports(ClientState conn, int effect, int level,
+        List<GemSupports.Candidate> candidates, IReadOnlyList<(byte Row, InventoryItem Item)> equipment,
+        IReadOnlySet<uint>? inactive, bool sourceIsGem)
+    {
+        int? weaponClass = null;
+        bool allOneHandMelee = false;
+        if (candidates.Exists(c => Supports.Of(c.Effect) is { Weapons.Length: > 0 }))
+        {
+            var catalog = ItemsFor(conn);
+            foreach (var (row, item) in equipment)
+            {
+                if (row != PlayerInventories.Weapon1 || inactive?.Contains(item.Id) == true) continue;
+                weaponClass = catalog.ByHash(item.Item.TypeHash)?.ClassRow;
+                allOneHandMelee = WeaponIdentity.AllOneHandMelee(item.Item, catalog.Mods);
+                break;
+            }
+        }
+        return Supports.Resolve(effect, candidates, SkillsFor(conn), weaponClass, level, sourceIsGem, allOneHandMelee);
+    }
+
+    static void ApplySupportStats(ClientState conn, Dictionary<uint, int> own, IReadOnlyList<GemSupports.Applied> supports)
+    {
         foreach (var support in supports)
             foreach (var (key, value) in support.Stats)
             {
@@ -107,8 +272,11 @@ public static partial class Game
                     own[costKey] = own.GetValueOrDefault(costKey) + own[perKey];
             }
         double costMultiplier = supports.Aggregate(1.0, (v, s) => v * s.CostMultiplier / 100.0);
+        if (GolemStat(own, "skill_is_blessing_skill") != 0 && GolemStat(own, "support_aura_duration_base_buff_duration") > 0)
+            foreach (string instantStat in new[] { "base_skill_is_instant", "skill_is_instant" })
+                if (Stats.Key(instantStat) is uint instant) own[instant] = 0;
         foreach (string stat in new[] { "mana_cost", "base_mana_cost", "life_cost", "base_life_cost", "es_cost", "base_es_cost",
-            "mana_cost_per_minute", "base_mana_cost_per_minute", "base_rage_cost", "total_base_rage_cost" })
+            "mana_cost_per_minute", "base_mana_cost_per_minute", "base_mana_cost_%_per_minute", "base_rage_cost", "total_base_rage_cost" })
             if (Stats.Key(stat) is uint k && own.TryGetValue(k, out int cost)) own[k] = (int)Math.Floor(cost * costMultiplier);
         // Global added damage on support gems applies to this skill, not to the character or other link groups.
         foreach (string type in new[] { "physical", "fire", "cold", "lightning", "chaos" })
@@ -117,36 +285,60 @@ public static partial class Game
                     foreach (string kind in new[] { "attack", "spell" })
                         if (Stats.Key($"{kind}_{bound}_added_{type}_damage") is uint target)
                             own[target] = own.GetValueOrDefault(target) + damage;
-        if (SkillsFor(conn).IsAura(selected.Effect, supports.Select(s => s.Effect.Row)))
-            own[OwnAuraRestriction.BaseAura] = 1;
-        own[OwnAuraRestriction.Aura] = OwnAuraRestriction.IsAura(own) ? 1 : 0;
-        // Cruelty: a skill the support links to gets the more damage over time of the one Cruelty buff on the character,
-        // whichever supported skill's hit granted it; with no running buff it adds nothing. The stat is what
-        // AilmentPanelStats and the damage-over-time debuffs read.
-        if (Stats.Key(CrueltySupportedStat) is uint crueltyFlag && own.GetValueOrDefault(crueltyFlag) != 0
-            && CrueltyActivePct(conn, skillId) is int crueltyPct and > 0
-            && Stats.Key(CrueltyDotStat) is uint crueltyKey)
-            own[crueltyKey] = own.GetValueOrDefault(crueltyKey) + crueltyPct;
-        if (SkillsFor(conn).IsMelee(selected.Effect)
-            && conn.Auras.Values.FirstOrDefault(a => a.EffectId == "BloodAndSand" && a.AffectsSelf) is { } stance)
-        {
-            string input = stance.Stance == "Sand" ? "blood_sand_stance_melee_skills_area_of_effect_+%_final_in_sand_stance"
-                : "blood_sand_stance_melee_skills_area_of_effect_+%_final_in_blood_stance";
-            if (Stats.Key(input) is uint source && Stats.Key("active_skill_area_of_effect_+%_final") is uint target)
-            {
-                int value = SkillsFor(conn).EffectStats(stance.Effect, stance.Level, stance.Quality).FirstOrDefault(s => s.Item1 == source).Item2;
-                own[target] = (int)Math.Round(100 * ((1 + own.GetValueOrDefault(target) / 100.0) * (1 + value / 100.0) - 1));
-            }
-        }
-        return new(selected.Effect, level, quality, supports, own, selected.Place.Gem,
-            requirements?.Inactive.Contains(selected.Place.ItemId) != true
-                && GemRequirementsUnmetAt(conn, selected.Place.Gem, requirements) is null, Host: selected.Place.ItemId, Group: group);
+
     }
+
+    // The Squire ("Socketed Support Gems can also Support Skills from your Main Hand"): every support gem in an active
+    // off-hand with that mod also supports the gems in the main hand, linked or not. Off-hand sockets are numbered from
+    // OffhandSocketBase so they never collide with the main hand's own sockets.
+    public const string OffhandSupportsMainHandStat = "support_gems_socketed_in_off_hand_also_support_main_hand_skills";
+    public const int OffhandSocketBase = 100;
+    static readonly System.Collections.Concurrent.ConcurrentDictionary<(string, ushort), string> OffhandSupportLog = new();
+
+    static List<GemSupports.Candidate> OffhandSupportsForMainHand(ClientState conn, ushort skillId, uint selectedItem,
+        IReadOnlyList<(byte Row, InventoryItem Item)> equipment, IReadOnlyList<(byte Row, uint ItemId, int Socket, Item Gem)> places,
+        GemRequirementSnapshot? requirements)
+    {
+        var result = new List<GemSupports.Candidate>();
+        if (equipment.FirstOrDefault(e => e.Row == PlayerInventories.Weapon1).Item?.Id != selectedItem
+            || equipment.FirstOrDefault(e => e.Row == PlayerInventories.Offhand1).Item is not { } offhand
+            || !HasModStat(conn, offhand.Item, OffhandSupportsMainHandStat)
+            || (requirements is not null ? requirements.Inactive.Contains(offhand.Id) : IsInactive(conn, offhand.Id)))
+            return result;
+        var local = ItemModStats.Local(offhand.Item, ItemsFor(conn).Mods);
+        foreach (var p in places.Where(p => p.ItemId == offhand.Id && GemRequirementsUnmetAt(conn, p.Gem, requirements) is null))
+            if (ItemsFor(conn).ByHash(p.Gem.TypeHash) is { } type && ItemsFor(conn).Gem(type) is { IsSupport: true } gem)
+            {
+                var bonus = SocketedGemBonuses.For(offhand.Item, p.Socket, p.Gem, ItemsFor(conn), SkillsFor(conn), local, conn.Pools.Level);
+                int quality = p.Gem.Quality + bonus.Quality
+                    + (gem.Colour is >= 1 and <= 3 && (int)offhand.Item.Sockets[p.Socket].Colour == gem.Colour ? 10 : 0);
+                var variant = gem.Variant(p.Gem.GemVariant);
+                foreach (int effect in new[] { variant.Effect, variant.Effect2 }.Where(e => e >= 0))
+                    result.Add(new(effect, EffectiveGemLevel(conn, p.Gem, bonus.Level), quality, OffhandSocketBase + p.Socket));
+            }
+        string summary = string.Join(", ", result.Select(c => $"{Supports.Of(c.Effect)?.Id} L{c.Level} Q{c.Quality}"));
+        if (OffhandSupportLog.TryGetValue((CharacterName(conn), skillId), out var last) is false || last != summary)
+        {
+            OffhandSupportLog[(CharacterName(conn), skillId)] = summary;
+            Console.WriteLine($"[gateway] {CharacterName(conn)}: off-hand {offhand.Id} supports main-hand skill {skillId}: {(summary.Length > 0 ? summary : "none")}");
+        }
+        return result;
+    }
+
+    static bool HasModStat(ClientState conn, Item item, string stat) =>
+        item.Mods.Any(m => ItemsFor(conn).Mods.ByHash(m.Hash)?.Stats.Any(s => s.Id == stat) == true);
 
     public static Dictionary<uint, int> SupportedStats(ClientState conn, ushort skillId)
     {
         var player = FinalPlayerStats(conn).ToDictionary(kv => kv.Item1, kv => kv.Item2);
-        return MergeSkillStats(player, SupportedSkill(conn, skillId).Stats);
+        var skill = SupportedSkill(conn, skillId);
+        return MergeSkillStats(player, WithBlessingCost(conn, skill), SkillsFor(conn).IsChannelled(skill.Effect), SkillCostMore(conn, skill.Stats));
+    }
+
+    static double SkillCostMore(ClientState conn, IReadOnlyDictionary<uint, int> own)
+    {
+        int Get(string name) => Stats.Key(name) is uint key ? own.GetValueOrDefault(key) : 0;
+        return BloodCharges.Uses(Get) ? BloodCharges.More(Get(BloodCharges.CostPerCharge), conn.BloodCharges) : 1;
     }
 
     // Generosity: the increased effect a support gives the aura it supports, and whether the aura may affect the player
@@ -158,7 +350,8 @@ public static partial class Game
         return (Stat("non_curse_aura_effect_+%") + Stat("aura_effect_+%"), Stat("aura_cannot_affect_self") == 0);
     }
 
-    public static Dictionary<uint, int> MergeSkillStats(IReadOnlyDictionary<uint, int> player, IReadOnlyDictionary<uint, int> own)
+    public static Dictionary<uint, int> MergeSkillStats(IReadOnlyDictionary<uint, int> player, IReadOnlyDictionary<uint, int> own,
+        bool? channelled = null, double costMore = 1)
     {
         var result = new Dictionary<uint, int>(player);
         foreach (var (key, value) in own)
@@ -172,7 +365,8 @@ public static partial class Game
                 ? ArcaneMight.Combine(key, result.GetValueOrDefault(key), value) : result.GetValueOrDefault(key) + value;
         }
         if (Stats.Key("mana_cost") is uint mana && own.TryGetValue(mana, out int baseCost))
-            result[mana] = ManaRecoveryRules.Cost(baseCost, name => Stats.Key(name) is uint key ? result.GetValueOrDefault(key) : 0);
+            result[mana] = ManaRecoveryRules.Cost(baseCost,
+                name => Stats.Key(name) is uint key ? result.GetValueOrDefault(key) : 0, channelled, costMore);
         if (Stats.Key("life_cost") is uint life && own.TryGetValue(life, out int nativeLife))
         {
             int Read(string name) => Stats.Key(name) is uint key ? result.GetValueOrDefault(key) : 0;
@@ -197,12 +391,15 @@ public static partial class Game
     public static double SupportedAttackSeconds(ClientState conn, ushort skillId) => SupportedAttackSecondsFor(conn, skillId, null);
 
     // Multistrike: "Supported Skills Repeat an additional X times" (base_melee_attack_repeat_count). The repeats are
-    // hits of the same use, so the skill's attack time is split between them and the support's per-repeat more damage
-    // applies to each one after the first.
+    // swings of one paid use, one full attack time apart. Each repeat's more damage is relative to the initial hit.
     public static int MeleeAttackRepeats(ClientState conn, ushort skillId)
     {
         var gem = SupportedSkill(conn, skillId);
-        if (!SkillsFor(conn).IsAttack(gem.Effect)) return 0;
+        var player = CharacterPlayerStats(conn);
+        int Stat(string name) => Stats.Key(name) is uint key ? gem.Stats.GetValueOrDefault(key) + player.GetValueOrDefault(key) : 0;
+        if (!SkillsFor(conn).IsAttack(gem.Effect) || !SkillsFor(conn).IsMelee(gem.Effect)
+            || SkillsFor(conn).IsChannelled(gem.Effect)
+            || Stat("disable_attack_repeats") != 0 || Stat("disable_skill_repeats") != 0) return 0;
         return Math.Clamp(Stats.Key("base_melee_attack_repeat_count") is uint key
             ? gem.Stats.GetValueOrDefault(key) : 0, 0, 3);
     }
@@ -248,7 +445,7 @@ public static partial class Game
         int Get(string name) => skill is not null && Stats.Key(name) is uint key ? skill.GetValueOrDefault(key) : 0;
         int life = Get("killing_blow_consumes_corpse_restore_x_life");
         int mana = Get("killing_blow_consumes_corpse_restore_x_mana");
-        if (life > 0 && conn.PlayerLife > 0)
+        if (life > 0 && conn.PlayerLife > 0 && !LifeRecovery.NonLeechBlocked(Get))
             conn.PlayerLife = (uint)Math.Min(conn.PlayerMaxLife, (long)conn.PlayerLife + life);
         if (mana > 0 && conn.PlayerLife > 0)
             conn.PlayerMana = (uint)Math.Min(UnreservedMana(conn), (long)conn.PlayerMana + mana);
@@ -305,6 +502,9 @@ public static partial class Game
                 && Stats.Key("chain_hook_and_shield_charge_attack_speed_+%_per_10_rampage_stacks") is uint rampageSpeed
                 && stats.GetValueOrDefault(rampageSpeed) is int perTen and > 0)
                 stats[final] += conn.Rampage.Current.Stacks / 10 * perTen;
+            if (IsSnipe(gem.Effect) && Stats.Key("snipe_attack_speed_+%") is uint snipeSpeed
+                && stats.GetValueOrDefault(snipeSpeed) is int snipeInc and not 0)
+                stats[final] += snipeInc;
         }
         if (proxy && Stats.Key("main_hand_attack_speed_+%") is uint proxySpeed)
             stats[proxySpeed] = stats.GetValueOrDefault(proxySpeed) + Get("totem_skill_attack_speed_+%")
@@ -341,15 +541,32 @@ public static partial class Game
             lock (conn.Monsters) frenzy = ChargesOf(conn).Effective(ChargeType.Frenzy);
             stats[frenzyBucket] = stats.GetValueOrDefault(frenzyBucket) + skillPerFrenzy * frenzy;
         }
+        // The Frenzy gem's own "5% more Attack Speed per Frenzy Charge" (a more multiplier of value x charges).
+        if (Get("frenzy_skill_attack_speed_+%_final_per_frenzy_charge") is int frenzyMore and not 0)
+        {
+            int frenzy;
+            lock (conn.Monsters) frenzy = ChargesOf(conn).Effective(ChargeType.Frenzy);
+            more *= Math.Max(.01, 1 + (double)frenzyMore * frenzy / 100);
+        }
         // Close Combat's Combat Rush: more Attack Speed for a travel skill it does not support.
         more *= CombatRushMore(conn, skillId, gem, conn.Clock.Elapsed.TotalSeconds);
         // Supports.AttackSpeedMultiplier reads the skill's own GEPL row too: its inherent -20 on Tornado Shot is
         // already part of this factor. Do not apply the same GEPL value again.
+        int additional = SkillAttackTiming.AdditionalMilliseconds(stats);
+        if (additional != 0)
+        {
+            var weapon = offHand ?? WeaponFor(conn);
+            // ItemWeaponStats already includes each hand's local speed in AttackMs. The character bucket is shared
+            // (Progression's attackSpeedMore), so neither hand strips a local multiplier from it here.
+            int speed = weapon.IncreasedAttackSpeed(stats);
+            return (SkillAttackTiming.Seconds(weapon.AttackMs, speed, more, additional,
+                proxy ? 1 : PlayerActionFactor(conn), clampToTick), speed);
+        }
         int baseSpeed = offHand is null ? WeaponFor(conn).IncreasedAttackSpeed(stats)
             : SkillCatalog.Unarmed.OffHandAttackSpeedPct(stats.GetValueOrDefault(StatKeys.MainHandAttackSpeedPct),
                 WeaponProfileFor(conn, activeSet: true).LocalAttackSpeedPct);
         double seconds = offHand is null ? WeaponFor(conn).AttackSeconds(stats) : DualWieldPanel.OffHandSeconds(offHand, baseSpeed);
-        // Preserve the weapon timing's existing minimum, but compose MORE through the native integer final percent.
+        // Preserve the zero-additional-time path's existing minimum and integer final-speed rounding.
         double paced = seconds * Math.Max(.01, 1 + baseSpeed / 100.0)
             / (1 + SkillAttackTiming.FinalSpeedPercent(baseSpeed, more) / 100.0) / (proxy ? 1 : PlayerActionFactor(conn));
         return (clampToTick ? Math.Max(TickSeconds, paced) : Math.Max(.001, paced), baseSpeed);
@@ -401,8 +618,9 @@ public static partial class Game
         conn.CombatRushAttackSpeed = 0;
     }
 
-    public static GameServer.Core.World.DamagePacket SupportedProjectileHit(ClientState conn, ushort skillId, bool area, int addedChaos = 0)
-        => SupportedHitFor(conn, skillId, suppress: false, area, projectile: true, addedChaos: addedChaos);
+    public static GameServer.Core.World.DamagePacket SupportedProjectileHit(ClientState conn, ushort skillId, bool area,
+        long additionalIncreased = 0, int addedChaos = 0)
+        => SupportedHitFor(conn, skillId, suppress: false, area, additionalIncreased: additionalIncreased, projectile: true, addedChaos: addedChaos);
 
     // The same supported attack swung with the off-hand weapon of a dual-wielded attack (the Offence tab's Off Hand rows).
     public static GameServer.Core.World.DamagePacket SupportedOffHandHit(ClientState conn, ushort skillId, SkillCatalog.Unarmed offHand)
@@ -413,15 +631,18 @@ public static partial class Game
     public sealed record SupportedHitInputs(GameServer.Core.World.DamagePacket Raw, Func<string, int> Get,
         GameServer.Core.World.DamageConversion Conversion, bool Attack, bool Melee, bool Area, bool Projectile,
         List<(string Name, int Value)> Modifiers, HashSet<int> Types, SkillHitPlan Plan, Dictionary<uint, int> Caster,
-        bool WieldingWand = false, bool WieldingBow = false);
-
-    // charges: the removable charge counts a charge-spending use counted (Discharge), instead of the ones held now.
-    // projectile: separates the projectile stage of hybrid melee-projectile attacks (such as Molten Strike) from the melee hit.
-    public static SupportedHitInputs? SupportedHitInputsFor(ClientState conn, ushort skillId, bool? area = null,
-        SkillCatalog.Unarmed? weapon = null, IReadOnlyDictionary<ChargeType, int>? charges = null, bool projectile = false,
-        int addedChaos = 0, bool totem = false)
+        bool WieldingWand = false, bool WieldingBow = false, bool Secondary = false)
     {
-        var gem = SupportedSkill(conn, skillId);
+        public IReadOnlyDictionary<uint, int> FrozenStats { get; init; } = new Dictionary<uint, int>();
+        public int WeaponIncreased { get; init; }
+        public bool Armed { get; init; }
+    }
+
+    public static SupportedHitInputs? SupportedHitInputsFor(ClientState conn, ushort skillId, bool? area = null,
+        SkillCatalog.Unarmed? weapon = null, IReadOnlyDictionary<ChargeType, int>? charges = null, SupportedGem? capturedGem = null,
+        bool projectile = false, int addedChaos = 0, bool totem = false)
+    {
+        var gem = capturedGem ?? SupportedSkill(conn, skillId);
         var caster = FinalPlayerStats(conn).ToDictionary(v => v.Item1, v => v.Item2);
         var stats = MergeSkillStats(caster, gem.Stats);
         if (charges is not null)
@@ -437,8 +658,11 @@ public static partial class Game
         // modifiers, and its strike does not gain projectile modifiers or the projectile-only less multiplier.
         bool lightningStrike = IsLightningStrike(gem.Effect);
         if (lightningStrike) types.Remove(projectile ? 19 : 2);
+        bool volcanicFissure = IsVolcanicFissure(gem.Effect);
+        if (volcanicFissure) types.Remove(projectile ? 19 : 2);
         if (area is true) types.Add(7);
         else if (area is false) types.Remove(7);
+        if (IsSmite(gem.Effect) && area is true) types.Remove(19);
         bool molten = GatewayProjectileSkillProfiles.IsMoltenStrike(SkillsFor(conn).EffectId(gem.Effect));
         if (molten)
         {
@@ -447,51 +671,85 @@ public static partial class Game
         }
         var plan = SkillHitPlan.ForSkill(SkillsFor(conn), gem.Effect, gem.Level, gem.Quality);
         if (!plan.CanHit) return null;
+        bool secondary = plan.Kind == SkillHitKind.Secondary;
         var attackWeapon = attack ? weapon ?? WeaponFor(conn) : null;
         var coefficients = SkillsFor(conn).DamageCoefficients(gem.Effect, gem.Level);
-        var raw = attackWeapon is not null
-            ? SupportedAttackDamage.Raw(attackWeapon, Get, coefficients.Base, coefficients.Added)
+        var raw = secondary ? SecondaryRawHit(conn, gem, plan.SpellBaseWith(Get), Get)
+            : attackWeapon is not null
+            ? SupportedAttackDamage.Raw(attackWeapon, Get, new(WeaponAccuracyFor(conn, weapon, caster, gem.Stats)),
+                coefficients.Base, coefficients.Added)
             : DamageStats.RawAdded(plan.SpellBaseWith(Get), Get, spell: true, AddedEffectiveness(conn, gem.Effect, gem.Level));
-        if (!attack && addedChaos > 0)
+        if (!attack && !secondary && addedChaos > 0)
             raw = raw.Add(GameServer.Core.World.DamageType.Chaos,
                 new GameServer.Core.World.DamageRange(addedChaos, addedChaos).Scale(AddedEffectiveness(conn, gem.Effect, gem.Level)));
-        if (lightningStrike && projectile)
+        if ((lightningStrike || volcanicFissure) && projectile)
             raw = raw.Scale(Math.Max(0, 1 + Get("active_skill_hit_ailment_damage_with_projectile_+%_final") / 100.0));
         // Spellblade: a supported spell gains a share of the one-hand melee weapon's damage as added spell damage,
         // scaled by the spell's damage effectiveness like any other added damage.
-        if (!attack && Get("support_spell_weapon_damage_gain_%_of_one_hand_melee_weapon_damage_as_added_spell_damage") is int bladeGain and > 0)
+        if (!attack && !secondary && Get("support_spell_weapon_damage_gain_%_of_one_hand_melee_weapon_damage_as_added_spell_damage") is int bladeGain and > 0)
         {
-            var bladeWeapon = weapon ?? WeaponFor(conn);
-            if (bladeWeapon.Melee && bladeWeapon.LocalDamage is not null)
+            if (ActiveMainHand(conn) is { Type: { } bladeType } bladeHand && OneHandMelee(bladeType))
             {
+                var offHand = ActiveOffHand(conn);
+                var offWeapon = WeaponIn(conn, offHand);
+                long gain = (long)bladeGain * (offWeapon is null ? 100 : 60);
                 double effectiveness = AddedEffectiveness(conn, gem.Effect, gem.Level);
-                // The weapon's attack-only attribute grant is not added damage for this spell.
-                foreach (var (type, range) in SupportedAttackDamage.Raw(bladeWeapon with { LocalSources = null }, Get).Components)
-                    raw = raw.Add(type, range.Scale(bladeGain / 100.0 * effectiveness));
+                // Only the item's damage transfers; global additions and attack-only grants are not weapon damage.
+                // Floor each hand's transfer before spell effectiveness. Keep the percentage numerator integral
+                // until division so a floating-point multiplier cannot move a whole-number endpoint below its floor.
+                void AddWeapon(SkillCatalog.Unarmed blade)
+                {
+                    foreach (var (type, range) in blade.LocalDamage!.Components)
+                        raw = raw.Add(type, new GameServer.Core.World.DamageRange(
+                            Math.Floor(range.Min * gain / 10_000d),
+                            Math.Floor(range.Max * gain / 10_000d)).Scale(effectiveness));
+                }
+                AddWeapon(WeaponIn(conn, bladeHand)!);
+                if (offHand is { Type: { } offType } && OneHandMelee(offType))
+                    AddWeapon(offWeapon!);
             }
         }
         if (molten && projectile && Get("active_skill_hit_ailment_damage_with_projectile_+%_final") is int projFinal and not 0)
             raw = raw.Scale(Math.Max(0, 1 + projFinal / 100.0));
+        // Phase Run's damage buff: more physical damage for the player's own melee attacks (a totem's are not its own).
+        if (attack && !totem && types.Contains(19) && Get("phase_run_melee_physical_damage_+%_final") is int phase and not 0)
+            raw = raw.Add(GameServer.Core.World.DamageType.Physical,
+                raw[GameServer.Core.World.DamageType.Physical].Scale(Math.Max(-1, phase / 100.0)));
+        // The Frenzy gem's "5% more Attack Damage per Frenzy Charge": its hit and the ailments from it.
+        if (attack && Get("frenzy_skill_attack_damage_+%_final_per_frenzy_charge") is int frenzyMore and not 0)
+            raw = raw.Scale(Math.Max(0, 1 + (double)frenzyMore * Get("current_frenzy_charges") / 100));
         var modifiers = gem.Supports.SelectMany(s => s.Stats).Select(s => (Stats.Name(s.Key) ?? "", s.Value)).ToList();
-        return new(raw, Get, DamageStats.Conversion(stats, Stats, attack), attack,
+        modifiers.AddRange(gem.Stats.Select(s => (Name: Stats.Name(s.Key) ?? "", s.Value))
+            .Where(s => s.Name == "blood_sand_stance_melee_skills_area_damage_+%_final"));
+        // Elemental Overload's per-skill window (see WithElementalOverload): this skill's hits and ailments, including a
+        // totem's or a trap's use of it, gain the bonus while its own eight-second crit window is open.
+        if (HasElementalOverload(stats)) AddElementalOverload(conn, SkillsFor(conn).EffectId(gem.Effect), stats);
+        Func<string, int> hitStats = attackWeapon is null || secondary ? Get : SupportedAttackDamage.HitModifiers(attackWeapon, Get);
+        return new(raw, hitStats, DamageStats.Conversion(stats, Stats, secondary ? null : attack), attack,
             Melee: attack && types.Contains(19), Area: attack ? types.Contains(7) : Get("is_area_damage") != 0,
             Projectile: attack ? types.Contains(2) : Get("base_is_projectile") != 0, modifiers, types, plan, caster,
-            WieldingWand: attackWeapon?.WieldingWand == true,
-            WieldingBow: attackWeapon?.Bow == true);
+            WieldingWand: attackWeapon?.WieldingWand == true, WieldingBow: attackWeapon?.Bow == true, Secondary: secondary)
+        {
+            FrozenStats = new Dictionary<uint, int>(stats),
+            WeaponIncreased = attackWeapon is null ? 0 : SupportedAttackDamage.WeaponIncrease(attackWeapon, Get),
+            Armed = attackWeapon is not null && WeaponAttributeDamage.Armed(attackWeapon),
+        };
     }
 
     public static GameServer.Core.World.DamagePacket SupportedHitFor(ClientState conn, ushort skillId, bool suppress, bool? area = null,
-        SkillCatalog.Unarmed? weapon = null, IReadOnlyDictionary<ChargeType, int>? charges = null, bool projectile = false,
-        int addedChaos = 0)
-        => SupportedHitInputsFor(conn, skillId, area, weapon, charges, projectile: projectile, addedChaos: addedChaos) is { } inputs ? SupportedHitFrom(inputs, suppress) : GameServer.Core.World.DamagePacket.Empty;
+        SkillCatalog.Unarmed? weapon = null, IReadOnlyDictionary<ChargeType, int>? charges = null, long additionalIncreased = 0, bool projectile = false, int addedChaos = 0)
+        => SupportedHitInputsFor(conn, skillId, area, weapon, charges, projectile: projectile, addedChaos: addedChaos) is { } inputs
+            ? SupportedHitFrom(inputs, suppress, additionalIncreased) : GameServer.Core.World.DamagePacket.Empty;
 
     // The supported hit from inputs already worked out (GemSkills reads one gem's inputs once for its hit and ailment rows).
-    public static GameServer.Core.World.DamagePacket SupportedHitFrom(SupportedHitInputs inputs, bool suppress)
+    public static GameServer.Core.World.DamagePacket SupportedHitFrom(SupportedHitInputs inputs, bool suppress,
+        long additionalIncreased = 0)
     {
-        var hit = PlayerHitDamage.Resolve(inputs.Raw, inputs.Get, inputs.Conversion, spell: !inputs.Attack,
+        var hit = PlayerHitDamage.Resolve(inputs.Raw, WeaponAttributeDamage.Read(inputs.Armed, inputs.Get), inputs.Conversion, spell: !inputs.Attack && !inputs.Secondary,
             melee: inputs.Melee, area: inputs.Area, projectile: inputs.Projectile,
             supportModifiers: inputs.Modifiers, skillTypes: inputs.Types,
-            wieldingBow: inputs.WieldingBow, wieldingWand: inputs.WieldingWand, retaliation: inputs.Attack && inputs.Types.Contains(120));
+            wieldingBow: inputs.WieldingBow, wieldingWand: inputs.WieldingWand, retaliation: inputs.Attack && inputs.Types.Contains(120),
+            secondary: inputs.Secondary, additionalIncreased: additionalIncreased + (inputs.Attack ? inputs.WeaponIncreased : 0));
         if (inputs.Attack) hit = MaximumAttackDamage.Apply(Volatility.Apply(RageStats.ApplyAttack(hit, inputs.Get), inputs.Get), inputs.Get);
         return suppress ? new SkillDamageContext(inputs.Plan.Kind, inputs.Caster).Hit(hit) : hit;
     }
@@ -499,22 +757,23 @@ public static partial class Game
     // The damaging-ailment rows of a supported skill's hit in one context (AilmentPanelStats): the main or off hand of
     // an attack with that hand's weapon, or a spell's / secondary-damage skill's hit.
     public static List<(string Stat, int Value)> SupportedAilmentRows(ClientState conn, ushort skillId, string hand,
-        SkillCatalog.Unarmed? weapon = null, bool projectile = false, int addedChaos = 0)
-        => SupportedHitInputsFor(conn, skillId, weapon: weapon, projectile: projectile, addedChaos: addedChaos) is { } inputs ? SupportedAilmentRowsFrom(inputs, hand) : [];
+        SkillCatalog.Unarmed? weapon = null, long additionalIncreased = 0, bool projectile = false, int addedChaos = 0)
+        => SupportedHitInputsFor(conn, skillId, weapon: weapon, projectile: projectile, addedChaos: addedChaos) is { } inputs
+            ? SupportedAilmentRowsFrom(inputs, hand, additionalIncreased) : [];
 
-    public static List<(string Stat, int Value)> SupportedAilmentRowsFrom(SupportedHitInputs inputs, string hand)
+    public static List<(string Stat, int Value)> SupportedAilmentRowsFrom(SupportedHitInputs inputs, string hand,
+        long additionalIncreased = 0)
     {
-        var context = new AilmentPanelStats.Context(hand, Spell: !inputs.Attack, inputs.Melee);
-        return AilmentPanelStats.Compute(context, inputs.Raw, inputs.Conversion, inputs.Get);
+        var context = new AilmentPanelStats.Context(inputs.Secondary ? "secondary" : hand, Spell: !inputs.Attack && !inputs.Secondary, inputs.Melee);
+        return AilmentPanelStats.Compute(context, inputs.Raw, inputs.Conversion, inputs.Get, additionalIncreased);
     }
 
     public static AttackAccuracyProfile SupportedAccuracy(ClientState conn, ushort skillId)
     {
         var own = SupportedSkill(conn, skillId).Stats;
-        long Own(string name) => Stats.Key(name) is uint key ? own.GetValueOrDefault(key) : 0;
         var player = CharacterPlayerStats(conn);
         return AttackAccuracyProfile.From(conn.Pools, player, Stats, own, MainHandLocalSources(conn))
-            with { Rating = PlayerBlindAccuracy(conn, AccuracyRating.Selected(conn.Pools, WeaponProfileFor(conn, activeSet: true), Own), player) };
+            with { Rating = WeaponAccuracyFor(conn, null, player, own) };
     }
 
     public static int SupportedCriticalChance(ClientState conn, ushort skillId) => SupportedCriticalChanceFor(conn, skillId, false);
@@ -523,7 +782,9 @@ public static partial class Game
     public static int SupportedReleaseCriticalChance(ClientState conn, ushort skillId) => SupportedCriticalChanceFor(conn, skillId, true);
 
     // extraIncrease: a target condition's increase (critical_strike_chance_+%_vs_blinded_enemies, Game's Blind.cs).
-    public static int SupportedCriticalChanceFor(ClientState conn, ushort skillId, bool release, long extraIncrease = 0)
+    // weaponCritical: the swinging hand's weapon base (AttackHands' off hand) in the main hand's place.
+    public static int SupportedCriticalChanceFor(ClientState conn, ushort skillId, bool release, long extraIncrease = 0,
+        int? weaponCritical = null)
     {
         var gem = SupportedSkill(conn, skillId);
         var hitPlan = SkillHitPlan.ForSkill(SkillsFor(conn), gem.Effect, gem.Level, gem.Quality);
@@ -537,47 +798,104 @@ public static partial class Game
             : Stats.Key(name) is uint k ? gem.Stats.GetValueOrDefault(k) : 0;
         int Player(string name) => release && IsCriticalProhibition(name) ? 0
             : Stats.Key(name) is uint key ? player.GetValueOrDefault(key) : 0;
+        if (Own("mine_critical_strike_chance_+%_per_power_charge") is int minePerPower and not 0
+            && PlacedKind(gem).Mine)
+            extraIncrease += (long)minePerPower * Player("current_power_charges");
         if (SkillsFor(conn).IsAttack(gem.Effect))
         {
             if (new[] { "global_cannot_crit", "virtual_global_cannot_crit", "cannot_critical_strike_with_attacks" }
                 .Any(name => Player(name) != 0 || Own(name) != 0)) return 0;
             var weapon = WeaponProfileFor(conn, activeSet: true);
             int basis = weapon.Unarmed && (!SkillsFor(conn).IsMelee(gem.Effect) || SkillsFor(conn).IsSpell(gem.Effect)) ? 0
-                : AttackBaseCriticalStrike.OfMainHand(!weapon.Unarmed, weapon.Critical, Player);
+                : AttackBaseCriticalStrike.OfMainHand(!weapon.Unarmed, weaponCritical ?? weapon.Critical, Player);
             long increased = conn.Pools.CriticalStrikeChancePct + extraIncrease
                 + AttackBaseCriticalStrike.IncreasedSum(weapon, name => Own(name));
-            return DisplayedCriticalChance(conn, AttackBaseCriticalStrike.ChanceOfBase(basis, increased, Player, Own), Player);
+            int chance = AttackBaseCriticalStrike.ChanceOfBase(basis, increased, Player, Own);
+            // Power Siphon's "10% more Critical Strike Chance per Power Charge".
+            if (Own("critical_strike_chance_+%_final_per_power_charge_from_power_siphon") is int siphon and not 0)
+                chance = (int)Math.Clamp(chance * (1 + (double)siphon * Player("current_power_charges") / 100), 0, 10_000);
+            return DisplayedCriticalChance(conn, chance, Player);
         }
+        if (SkillsFor(conn).IsBrand(gem.Effect) || Own("skill_gets_brand_damage_crit_modifiers") != 0)
+            extraIncrease += Player("sigil_critical_strike_chance_+%") + Own("sigil_critical_strike_chance_+%");
         return DisplayedCriticalChance(conn, SpellCriticalStrike.Chance(SkillsFor(conn).SpellCritChance(gem.Effect, gem.Level),
             Player, Own, conn.Pools.SpellCriticalStrikeChancePct + extraIncrease), Player);
     }
 
-    public static (int Flat, int Percent)? SupportedReservation(ClientState conn, ushort skillId)
+    public static SkillCatalog.ReservationCost? SupportedReservationCost(ClientState conn, ushort skillId)
     {
         var gem = SupportedSkill(conn, skillId);
+        if (SkillsFor(conn).EffectId(gem.Effect) is not { } effectId) return null;
+        if (IsBlessing(gem)) return null;
         var sourceReservation = SkillsFor(conn).Reservation(gem.Effect, gem.Level);
-        if (CurseCatalog.Hex(SkillsFor(conn).EffectId(gem.Effect)))
+        if (CurseCatalog.Hex(effectId) || effectId == "TemporalChains")
         {
             var blasphemy = gem.Supports.FirstOrDefault(s => IsBlasphemySupport(s.Effect.Id));
             if (blasphemy is null) return null;
             sourceReservation = SkillsFor(conn).Reservation(blasphemy.Effect.Row, blasphemy.Gem.Level);
-            var sources = CharacterStatSources(conn).Stats;
-            if (SkillsFor(conn).EffectId(gem.Effect) == "TemporalChains" && Stats.Key("temporal_chains_no_reservation") is uint free
-                && conn.PlayerStats.GetValueOrDefault(free, sources.GetValueOrDefault(free)) != 0) return (0, 0);
+            var curseSources = CharacterStatSources(conn).Stats;
+            if (effectId == "TemporalChains" && Stats.Key("temporal_chains_no_reservation") is uint free
+                && conn.PlayerStats.GetValueOrDefault(free, curseSources.GetValueOrDefault(free)) != 0) return new(0, 0, 0, 0);
         }
         if (sourceReservation is not { } reservation) return null;
-        // Integer multipliers are exact percentages (Arrogance's 201% of Grace's 50% is 100.50%), so binary floating
-        // point must not cost the reservation its last permyriad (2.01 * 5000 = 10049.99...).
+        var sources = CharacterStatSources(conn).Stats;
+        int Own(string name) => GolemStat(gem.Stats, name);
+        int Get(string name) => Own(name) + (Stats.Key(name) is uint key
+            ? conn.PlayerStats.GetValueOrDefault(key, sources.GetValueOrDefault(key)) : 0);
+        int manaFlat = reservation.ManaFlat, manaPercent = reservation.ManaPercent;
+        int lifeFlat = reservation.LifeFlat, lifePercent = reservation.LifePercent;
+        bool curse = gem.Supports.Any(s => IsBlasphemySupport(s.Effect.Id));
+        bool mine = Supports.Of(gem.Effect)?.Types.Contains(35) == true;
+        bool lifeInstead = SkillsFor(conn).LifeReservation(gem.Effect, gem.Level)
+            || Get("base_skill_reserve_life_instead_of_mana") != 0 || Get("skill_reserve_life_instead_of_mana") != 0
+            || curse && Get("curse_aura_skills_reserve_life") != 0
+            || mine && Get("skills_that_throw_mines_reserve_life") != 0;
+        if (lifeInstead)
+        {
+            lifeFlat += manaFlat;
+            lifePercent += manaPercent;
+            manaFlat = manaPercent = 0;
+        }
+        if (Get("base_skill_no_life_reservation") != 0 || Get("skill_no_life_reservation") != 0)
+            lifeFlat = lifePercent = 0;
+        // Mana-only exemptions never erase a Life reservation.
+        if (AuraCatalog.Supported(effectId) && Get(AuraCatalog.NoManaReservationStat(effectId)) != 0)
+            manaFlat = manaPercent = 0;
+        if (effectId == "TemporalChains" && Get("temporal_chains_no_reservation") != 0)
+            manaFlat = manaPercent = 0;
         decimal factor = gem.Supports.Aggregate(1m, (v, support) => v * support.CostMultiplier / 100m);
-        return ((int)Math.Floor(reservation.Flat * factor), (int)Math.Floor(reservation.Percent * factor));
+        return new((int)Math.Floor(manaFlat * factor), (int)Math.Floor(manaPercent * factor),
+            (int)Math.Floor(lifeFlat * factor), (int)Math.Floor(lifePercent * factor));
+    }
+
+    // Compatibility view for one-pool callers: select the resource the caller's context will use, never a Mana-only
+    // projection that would erase a Life cost. Full callers use SupportedReservationCost's four raw slots.
+    public static (int Flat, int Percent)? SupportedReservation(ClientState conn, ushort skillId)
+    {
+        if (SupportedReservationCost(conn, skillId) is not { } cost) return null;
+        var context = ReservationContext(conn, skillId);
+        bool explicitLife = cost.LifeFlat != 0 || cost.LifePercent != 0;
+        return context.Life
+            ? (explicitLife ? cost.LifeFlat : cost.ManaFlat, explicitLife ? cost.LifePercent : cost.ManaPercent)
+            : (cost.ManaFlat, cost.ManaPercent);
     }
 
     public static int SupportedCriticalMultiplier(ClientState conn, ushort skillId)
     {
         var gem = SupportedSkill(conn, skillId);
         int extra = Stats.Key("base_critical_strike_multiplier_+") is uint k ? gem.Stats.GetValueOrDefault(k) : 0;
-        return (int)Math.Clamp((long)(SkillsFor(conn).IsAttack(gem.Effect)
-            ? AttackCriticalMultiplier(conn, CharacterPlayerStats(conn), gem.Effect, gem.Stats)
-            : conn.Pools.SpellCriticalStrikeMultiplier) + extra, int.MinValue, int.MaxValue);
+        var player = CharacterPlayerStats(conn);
+        // The skill's own "+X% to Critical Strike Multiplier per Power Charge" (Power Siphon): the character's own
+        // per-charge stats are already in its stats (ChargeEffects), this one only on the skill.
+        if (GolemStat(gem.Stats, "critical_strike_multiplier_+_per_power_charge") is int perPower and not 0)
+            extra += perPower * GolemStat(player, "current_power_charges");
+        if (GolemStat(gem.Stats, "trap_critical_strike_multiplier_+_per_power_charge") is int trapPerPower and not 0
+            && PlacedKind(gem) is (true, false))
+            extra += trapPerPower * GolemStat(player, "current_power_charges");
+        if (SkillsFor(conn).IsBrand(gem.Effect) || GolemStat(gem.Stats, "skill_gets_brand_damage_crit_modifiers") != 0)
+            extra += GolemStat(player, "sigil_critical_strike_multiplier_+") + GolemStat(gem.Stats, "sigil_critical_strike_multiplier_+");
+        return CriticalHitMultiplier((long)(SkillsFor(conn).IsAttack(gem.Effect)
+            ? AttackCriticalMultiplier(conn, player, gem.Effect, gem.Stats)
+            : conn.Pools.SpellCriticalStrikeMultiplier) + extra, player, gem.Stats);
     }
 }
