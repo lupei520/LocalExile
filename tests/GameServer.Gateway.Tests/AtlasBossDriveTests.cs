@@ -40,9 +40,11 @@ public sealed class AtlasBossDriveTests
             var fight = new ShaperFight(BossId, boss, conn);
             await fight.Bind(conn);
 
-            // The hand-set clock: Step's own `now` is what the rotation reads, so one step well past 0 is enough for
-            // the melee branch (the variety's AttackRange is 12 and the player stands 5 cells away).
-            await fight.Step(conn, 5.0);
+            // The hand-set clock: Step's own `now` is what the rotation reads, so steps well past 0 are enough for the
+            // melee branch (the variety's AttackRange is 12 and the player stands 5 cells away). The fight greets the
+            // player with its opening clips before it casts anything (ShaperFight.Greet), so this drives through the
+            // greeting and throws its frames away; what the assertions below watch is the first skill's frames.
+            await StepToFirstAction(client, clientCiphers, fight, conn, boss);
             Assert.True(boss.ActionGeneration > 0, "the controller ordered no action at all");
 
             // The wire carries it: the 0x1ab the client needs, decrypted back to the frame the client would read.
@@ -70,6 +72,7 @@ public sealed class AtlasBossDriveTests
         using var server = await accepting;
 
         var serverCiphers = new ConnectionCiphers(new byte[64], isClient: false);
+        var clientCiphers = new ConnectionCiphers(new byte[64], isClient: true);
         var previousLogic = Program.GameLogicOrNull;
         var previousLifetime = Game.CombatLifetime;
         var lifetime = new ModuleLifetime("Game");
@@ -86,9 +89,9 @@ public sealed class AtlasBossDriveTests
             var fight = new ShaperFight(BossId, boss, conn);
             await fight.Bind(conn);
 
-            // The controller still drives: the same step that put 0x1ab on the wire above orders its swing here too
+            // The controller still drives: the same steps that put 0x1ab on the wire above order its swing here too
             // (the fight's own trace prints "swing 481 returned after 0 ms"). Only the wire is silent.
-            await fight.Step(conn, 5.0);
+            await StepToFirstAction(client, clientCiphers, fight, conn, boss);
             Assert.True(boss.ActionGeneration > 0, "the controller ordered no action at all");
 
             // MonsterSwing returns at its entry-protection check before its first await, so nothing is pending here:
@@ -103,6 +106,33 @@ public sealed class AtlasBossDriveTests
             Game.CombatLifetime = previousLifetime;
             Program.SetGameLogic(previousLogic!);
         }
+    }
+
+    // The fight greets the player before it casts anything: ShaperFight.Greet plays the opening clips, and each clip
+    // writes an animation frame, so a fight that has just bound spends its first steps greeting. The hand-set clock
+    // drives through them here and every frame they wrote is read off the socket and thrown away - through the receive
+    // cipher, so the frames asserted afterwards decrypt from the right position. Nothing waits on real time.
+    static async Task StepToFirstAction(TcpClient client, ConnectionCiphers clientCiphers, ShaperFight fight,
+        ClientState conn, SpawnedMonster boss)
+    {
+        // Three clips of four, three and five seconds: a step a second covers them and leaves the rotation its own.
+        for (double now = 1; now <= 40 && boss.ActionGeneration == 0; now += 1)
+        {
+            await fight.Step(conn, now);
+            if (boss.ActionGeneration > 0) return;
+            int available = client.Available;
+            if (available == 0) continue;
+            var discarded = new byte[available];
+            int read = 0;
+            while (read < available)
+            {
+                int n = client.Client.Receive(discarded, read, available - read, SocketFlags.None);
+                if (n == 0) break;
+                read += n;
+            }
+            clientCiphers.Receive.Process(discarded.AsSpan(0, read));
+        }
+        Assert.Fail("the controller ordered no action at all");
     }
 
     // A connection whose player stands five cells from a spawned Shaper, in a real socket: the boss monster
