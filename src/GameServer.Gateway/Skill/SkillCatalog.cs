@@ -919,6 +919,10 @@ public sealed class SkillCatalog(string folder = "data", bool hardMode = false)
         /// <summary>How many targets the shot passes through (-1: all of them), from the skill's own
         /// <c>always_pierce</c> stat (the Shaper's orbs and his bullet hell).</summary>
         public int Pierce { get; init; }
+        /// <summary>The interval between the shots of one release, in quanta (a spiral nova's
+        /// <c>projectile_spiral_nova_time_ms</c> over its count; the Shaper's bullet hell spreads a ring's twelve
+        /// shots over the client's +992 window, one every 83 ms). 0: all at once.</summary>
+        public long SequentialDelay { get; init; }
     }
 
     /// <summary>One clip of a monster's attack pool (client.db's monster_contact_clips, from scripts/re/monster_contacts.py): its name,

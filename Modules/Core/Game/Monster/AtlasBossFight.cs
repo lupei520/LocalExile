@@ -116,12 +116,16 @@ abstract class AtlasBossFight
 
     /// <summary>The same, for a skill whose numbers the controller adjusts (a slam that hits harder than the melee it is
     /// built from); <paramref name="effect"/> still names the clip.</summary>
-    protected void SwingWith(ClientState conn, MonsterAttack attack, int effect, bool area = false, double radius = 0)
+    /// <summary>The action, and the moment it starts - the clock a skill's own hit timers count from, so a caller that
+    /// wrote packets before this must not count them from the tick's `now` (which is older by however long those writes
+    /// took).</summary>
+    protected double SwingWith(ClientState conn, MonsterAttack attack, int effect, bool area = false, double radius = 0)
     {
         int action;
+        double now;
         lock (conn.Monsters)
         {
-            double now = conn.Clock.Elapsed.TotalSeconds;
+            now = conn.Clock.Elapsed.TotalSeconds;
             var at = boss.Walk.Position(now);
             boss.Walk.Order(at.X, at.Y, now);
             action = ++boss.ActionGeneration;
@@ -129,6 +133,7 @@ abstract class AtlasBossFight
         }
         var (remote, stream, ciphers) = conn.Wire;
         _ = Run(remote, stream, ciphers, conn, action, attack, area, radius, effect);
+        return now;
     }
 
     async Task Run(string remote, NetworkStream stream, ConnectionCiphers ciphers, ClientState conn,
@@ -201,7 +206,7 @@ abstract class AtlasBossFight
         return effect;
     }
 
-    async Task RemoveEffect(uint effect)
+    protected async Task RemoveEffect(uint effect)
     {
         effects.RemoveAll(e => e.Id == effect);
         foreach (var player in players) lock (player.QuestObjects) player.QuestObjects.Remove(effect);

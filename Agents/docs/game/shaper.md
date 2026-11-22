@@ -181,59 +181,91 @@ rendering disabled on every transition).
 ## What the server models today, and what is still open
 
 Modelled: the melee, the Celestial Beam, the accelerating projectiles, the flicker slam, the retreat (the `teleport`
-clip and the `instant_teleport` art) and the bullet-hell ring (twelve projectiles in a circle) behind the immunity shield
-at the 75/50/25 % thresholds. Each of them is played as the skill's own action (0x1ab), so the client animates the boss
+clip and the `instant_teleport` art) and the three phase-typed intermissions behind the immunity shield at the
+75/50/25 % thresholds. Each skill is played as the skill's own action (0x1ab), so the client animates the boss
 and draws the skill's art; the server adds what only it knows — where the hit lands and how much it takes. The rig's
 contact keyframes say when and where that is:
+
+**The thresholds are three different phases, not three copies of one.** `LifePhaseGate.Completed` says which
+threshold closed, and the fight plays a different intermission for each:
+
+| threshold | phase | what happens |
+|---|---|---|
+| 75 % | portal | his own portal (`AtlasBossPortalWarp`, 6090 — the row keeps it open for **25 s**) at the rim of the arena on the far side of the player, opened by the rig's `portal_open` clip (44, 1500 ms) and held by `portal_hold` (42, a 533 ms loop); one summon through it every **5 s**, five in all |
+| 50 % / 25 % | banishment | the aura under him is the shield, he plays the rig's `banish` (14, 1333 ms), and the player is thrown into **one of his memories** (a `MapEndlessLedge2_*` area of the Path of Endurance, in his own `EndGameAtlasShaper*` sky) where an old boss waits: killing it opens the way back, and a 240 s timer is only the backstop |
+| on return | barrage | the shield drops and the bullet-hell barrage below runs: the chant and its waves are the greeting for a player who has just been dragged back |
+
+The summon is the skill's own: `ShaperSummonFragment` (3429) carries `alternate_minion` 194, which
+`SummonedSpecificMonsters` resolves to variety **5664** (`GuardianOfLunarisGloomElemental`, "Roaming Gloom"). The
+banishment is held in `Modules/Core/Game/Monster/ShaperBanish.cs` on the connection, not in the fight, because the
+player's connection outlives the area change; the arena only keeps its shield up and waits, and a trip whose area is
+unknown falls back to the barrage instead of stranding the player.
 
 - **the Celestial Beam**: the ground it burns is a **wide straight band**, not a line and not a flare (checked
   against the original by the player): the effect's art covers a strip roughly twenty cells wide, and walking out of
   that width is how you live. The band runs from the Shaper to the point he aimed at and is pinned there (the beam
-  does not follow the player). The data gives the beam no width, so the twelve-cell half-width is our figure. The
+  does not follow the player). The data gives the beam no width, so the twelve-cell half-width is our figure. The hit
+  is that rectangle: from his cell along the aim, **60 cells long** (the client clamps the ray to sixty, so a band
+  drawn past the aim is still lit and still has to hurt) and twelve cells either side, not a circle at the end of it
+  (reported 2026-11-18: standing far from him, inside the beam, took nothing). The
   skill has no range stat of its own, so the server only casts it when the player is within thirty cells of the
   Shaper (live 2026-11-14: a beam aimed at somebody who had just walked in at the area's entrance drew a line across
   the whole map and killed everyone standing on it).
-- **the Celestial Beam**: the cast is **one second** — the skill row's own cast time (1000 ms); the client plays the
-  rig's 2.5 s `beam_start` stretched to it, so the charge is a second and the beam lands at its end. The burn starts
-  when the cast lands and runs the skill's own three seconds (`base_skill_effect_duration` 3000 ms), because the
-  ground under the effect (the effect rig's `zone_*` animations) is part of the effect; its damage is the
-  fire/cold/lightning degen of the stat set (15 884/s). The client draws the beam itself, and its effect has to
-  outlive the cast: the server sends the duration as the virtual `skill_effect_duration` (0x168) with the skill's own
-  numbers, or the client ends the effect with the cast (the same finding as the player's Spark: a skill whose duration
-  the Gateway does not send dies on its first tick, [11](../../docs/protocol/11-skills.md)). The effect's rig
+- **the Celestial Beam**: the cast is the clip's own **2.5 s** — the rig's `beam_start` at its authored speed, which is
+  also the action's length — and the burn starts where the cast ends and runs the skill's own three seconds
+  (`base_skill_effect_duration` 3000 ms), because the ground under the effect (the effect rig's `zone_*` animations) is
+  part of the effect; its damage is the fire/cold/lightning degen of the stat set (15 884/s). One number sets all three
+  clocks. The action alone carries the clip: the Gateway used to name it again with a 0x1b2 `AnimationUpdate`, and that
+  made the client replay `beam_start`, so the charge looped (it looked longer than the server's clock) and the burn
+  landed in the middle of the still-playing charge (fixed 2026-11-18). The client draws the beam itself, and its effect
+  has to outlive the cast: the server sends the duration as the virtual `skill_effect_duration` (0x168) with the skill's
+  own numbers, or the client ends the effect with the cast (the same finding as the player's Spark: a skill whose
+  duration the Gateway does not send dies on its first tick, [11](../../docs/protocol/11-skills.md)). The effect's rig
   (`Art/Models/Effects/monster_effects/AtlasofWorldsBoss/TheShaper/beam/rig.amd`) is `beam_start_01` (500 ms, the orb
   growing) then the looping `beam_idle_01` (the ray) and `beam_end_01` (250 ms).
 - **the accelerating projectiles**: three orbs, one per contact of the rig's `spellcast2` (433, 966 and 1533 ms of its
   2133 ms), each from the hand that throws it (the contacts' own positions in the rig). The client's tables hold only a
   pool's first contact, so the other two come from the rig.
-- **the flicker slam**: the boss vanishes and reappears beside the player; the impact lands on the clip's contact,
-  800 ms into `teleportslam_appear`, where the Shaper stands (the rig's contact is at his own origin), for the monster's
-  default hit with the skill's +200 % final skill damage (three times the base hit), in a 9 cell area.
+- **the flicker slam**: from 6 to 70 cells (below 6 the melee branch has already taken the turn, and the old lower bound
+  of 14 was unreachable behind the 13 cell melee band), the boss vanishes and reappears beside the player. The skill's
+  action is **two clips at their authored lengths** — the vanish (`teleportslam_disappear`, 1000 ms) and the arrival
+  (`teleportslam_appear`, 1500 ms) — so the motion is 2.5 s and the fist reaches the ground **1.8 s** in (the vanish,
+  then the arrival's own 800 ms contact); the hit is judged there, not at the arrival's first frame, which landed while
+  he was still in the air with his arms up. The ring is **centred on the cell the Shaper blinked to** and reaches as far
+  as the ring the client draws: the `teleport_slam` mesh's box is ±226.152 world units and a cell is 250/23 of those, so
+  the ring reaches **20.8 cells**, and the hit uses that same figure. A hit centred on the player's old cell, or 12
+  cells wide, left a player standing inside the ring he could see untouched (fixed 2026-11-18). He then stands over the
+  crack for **0.6 s** before the next skill; without that the arrival was still playing when the next action arrived and
+  the two clips overlapped. The damage is the monster's default hit with the skill's +200 % final skill damage (three
+  times the base hit).
 - **the bullet hell**: a nova of twelve around him, released on the rig's `bullethell` contact (332 ms of its 366 ms)
-  from his own centre, with the skill's own cold damage.
+  from his own centre, with the skill's own cold damage. The twelve are not one salvo: the client spreads M projectiles
+  over the skill's +992 ms window (83 ms apart, carried to the runtime as `SequentialDelay`), so a wave reads as an
+  expanding spiral rather than a ring that appears whole.
 
 Open, with what the data adds for each:
 
-0. **The phase machine is not driven at all.** The server today only uses life thresholds for the shield
-   intermissions; the client's thirteen states (the intro at 2, the half-health `removehood` at 5, the phase-2
-   dialogue at 7, the phase-3 dialogues at 10 and 12, the final state 13) are never set, so the Shaper never speaks and
-   never takes his hood off. The data says what each state obliges the server to do: enter 2 when the player arrives
-   (the client plays the intro line and starts a 7 s timer that fires `phase2_dialogue_hood`), leave it no earlier than
-   7 s later, and step into 5 at half health (the `removehood` clip, rig index 46), 7 (the phase-2 dialogue, index 38),
-   8 (phase-2 combat), 10/12 (the quarter-health dialogues, indices 40 and 41) and 13 (the final phase). Re-entering a
-   state replays its line, so the server must not oscillate across a threshold. The client walks the intermediate
-   states one at a time and runs each one's event, so the server must step one state per message and never jump
-   (1 → 7 would skip `removehood`); the entity is created in state 1, never 0.
-1. **The fragment summon (3429)** — the skill summons **one** monster within a +120 % radius, as a minion, with no drops
-   and no experience. The variety is not named in any table (stat 885 `alternate_minion` carries 194, which is
-   `GhostPirateGreenWandMaps` "Phantom Occultist"), so the only candidates are the fragment rows 5283-5287/10307, whose
-   object types carry `DiesAfterTime`. Which of them the summon picks is not in the data, and the `DiesAfterTime`
-   block of `TheShaperFragment.ot` is empty, so the fragment's lifetime is not in the data either (the summon does say
-   `summoned_monsters_are_minions`, and the stat `minion_dies_when_parent_dies` exists for that).
-2. **The teleport of the player (6092)** — `ShaperBanishPlayer`, 1000 ms, no numbers: the mechanic is the banish
-   itself (the rig's `teleport` clip, `banish` art).
-3. **The portal warp (6090)** — `LongOpen` (`portal_open`, 1500 ms, contact 833) opens it, `Dance` (`portal_hold`,
-   533 ms loop) keeps it, and the effect's own stat says the portal stands for **25 s**.
+0. **The client's thirteen states are still not driven.** The server uses the life thresholds for the three phases
+   above but never sets the entity's state, so the Shaper never speaks and never takes his hood off: the intro at 2,
+   the half-health `removehood` at 5 (rig index 46), the phase-2 dialogue at 7, the phase-3 dialogues at 10 and 12 and
+   the final state 13. The data says what each state obliges the server to do: enter 2 when the player arrives (the
+   client plays the intro line and starts a 7 s timer that fires `phase2_dialogue_hood`), leave it no earlier than
+   7 s later, and step into 5 at half health, 7 (index 38), 8 (phase-2 combat), 10/12 (indices 40 and 41) and 13.
+   Re-entering a state replays its line, so the server must not oscillate across a threshold. The client walks the
+   intermediate states one at a time and runs each one's event, so the server must step one state per message and
+   never jump (1 → 7 would skip `removehood`); the entity is created in state 1, never 0.
+1. **The fragment summon (3429)** is now played by the portal: `alternate_minion` 194 is `SummonedSpecificMonsters`
+   row 194, whose `MonsterVarietiesKey` is **5664** (`Metadata/Monsters/GuardianOfLunaris/GuardianOfLunarisGloomElemental`,
+   "Roaming Gloom") — an earlier note in this file said 194 resolved to a Phantom Occultist, which the table does not
+   support. The skill's own `summon_specific_monsters_radius_+%` (120) sets how far from him they appear; the fight
+   puts them on the portal itself, because the portal is where they come out.
+2. **The teleport of the player (6092)** — the banishment above: the rig's `banish` clip, and the destination is one
+   of the `MapEndlessLedge2_*` areas (the server picks it; the client does not carry that AI). `BanishAreas` lists the
+   level 84 ones; `WorldAreas` names the memory's boss for each, so the server places it from the table.
+3. **The portal warp (6090)** — the portal above: `portal_open` (1500 ms) opens it and `portal_hold` (533 ms loop) is
+   what he holds with, sent by the server as a 0x1b2 `AnimationUpdate` once the opening clip has run: the client's
+   contact pools carry no portal pool, so nothing else would hold it and he would freeze in the opening pose for the
+   twenty-five seconds. The effect's own stat keeps the portal standing for 25 s.
 4. **The Uber phases (6112-6114, 6115, 6802)** — the same bullet hell at the 85 tier and the Uber teleport; the Uber
    Elder arena's Shaper does not have the fragment summon, the retreat or the player teleport.
 

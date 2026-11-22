@@ -89,6 +89,7 @@ public static partial class Game
         EndAreaReasons = projectile.Lobbed
             ? new HashSet<ProjectileEndReason> { ProjectileEndReason.Landing, ProjectileEndReason.Terrain } : null,
         HideVisual = projectile.Variation > 0,
+        SequentialDelay = projectile.SequentialDelay,
     };
 
     /// <summary>A server-created projectile object plays nothing by itself. Start the rig's flight clip at spawn even

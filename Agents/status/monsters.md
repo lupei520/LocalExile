@@ -121,19 +121,16 @@ Part of [Status](../Status.md); what to build next in this area is in
   the Gauntlet and standalone rows fight the same way) fight with their own kits instead of one granted effect as a plain
   swing. All are scripted (the ordinary AI skips them), own their whole effect list on the actor under ids 0x4000-0x4005
   (Shaper), 0x4010-0x4015 (Elder) and 0x4020-0x402c (Sirus) — never a gem id — and play it from one controller per
-  monster: the Shaper's melee (481), Celestial Beam (6093, a three-second degen whose fire/cold/lightning come from its
-  per-minute stats), accelerating projectiles (6106), flicker slam (6091), retreat (6089) and the bullet-hell ring (6111,
-  per-minute stats; the pose is the rig's own `beam_start` clip played through 0x1b2, never the skill's action, which
-  would draw the skill's art as a second beam beside the server's `celestialbeam` rig, and that rig stands on the ground
-  for 2.5 s from the end of a one-second charge), accelerating projectiles (6106, three of
-  per-minute stats; the action runs the whole beam, the 2.5 s charge and the
-  three seconds it burns, because the client stretches the skill's effect over the action's time and the effect's rig is
-  a 500 ms orb then the looping ray; the rig's own `beam_start` pose is played through 0x1b2 so the Shaper raises his
-  arms, and the burn follows the line from the Shaper to the point he aimed at), accelerating projectiles (6106, three of
+  monster: the Shaper's melee (481), Celestial Beam (6093, the action runs its whole 2.5 s charge and the three seconds
+  it burns, because the client stretches the skill's effect over the action's time and the effect's rig is a 500 ms orb
+  then the looping ray; the action alone carries the clip — a 0x1b2 on top of it made the client replay `beam_start` and
+  loop the charge — and the burn is the band from the Shaper along his aim, sixty cells by twelve either side),
+  accelerating projectiles (6106, three of
   Projectiles.dat's `ShaperProjectile` — the skill names no `monster_projectile_variation`, so the shot is named in code
-  and flown at 260 units/s because the server accelerates nothing, one orb per
-  contact of the rig's `spellcast2` (433, 966 and 1533 ms), each from the hand that throws it), flicker slam (6091, the impact on the clip's own contact 800 ms in, where the Shaper stands, for the monster's
-  default hit with the skill's +200 %), retreat (6089) and the
+  and flown at 150 units/s (13.8 cells/s) because the server accelerates nothing, one orb per
+  contact of the rig's `spellcast2` (433, 966 and 1533 ms), each from the hand that throws it), flicker slam (6091, the
+  impact on the clip's last frame, centred on the cell he blinks to and as wide as the ring the client draws, 20.8
+  cells, for the monster's default hit with the skill's +200 %), retreat (6089) and the
   bullet-hell ring (6111,
   twelve in a circle) behind `immune_shield.ao` at 75/50/25%; the Elder's melee (406), siphon (9058, a physical degen
   that heals him a quarter of what it takes), slamming tentacles (9062, five portals around the player), expanding nova

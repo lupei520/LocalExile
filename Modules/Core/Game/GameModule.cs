@@ -35,6 +35,11 @@ public sealed class GameModule : IModule, IDisposable
         GameEvents.PlayerLeaving.Add(id, (conn, _) => global::DoedreSewers.Leaving(conn));
         GameEvents.Tick.Add(id, (conn, _) => global::BrineKing.Tick(conn));
         GameEvents.Tick.Add(id, (conn, _) => global::AtlasBosses.Tick(conn));
+        GameEvents.Tick.Add(id, (conn, _) => global::ShaperBanish.Tick(conn));
+        GameEvents.MonsterKilled.Add(id, kill => global::ShaperBanish.Killed(kill));
+        // The dome over the middle of the arena while the Shaper's barrage runs: a hit that reaches a player under it
+        // is nothing. The fight raises and drops it; the funnel only asks whether the player is inside.
+        GameEvents.IncomingDamage.Add(id, global::ShaperBubble.Absorb);
         GameEvents.Tick.Add(id, (conn, _) => global::VaalOversoul.Tick(conn));
         GameEvents.Tick.Add(id, (conn, _) => global::DepravedTrinity.Tick(conn));
         module.Lifetime.Own(global::DepravedTrinity.CleanupOnUnload());

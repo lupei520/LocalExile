@@ -1,5 +1,6 @@
 using System.Runtime.CompilerServices;
 using GameServer.Core.Diagnostics;
+using GameServer.Core.Projectiles;
 using GameServer.Core.Protocol.Instance;
 using GameServer.Core.World;
 using static Game;
@@ -46,6 +47,10 @@ static class AtlasBosses
     internal const int FlickerSlamEffect = 6091;
     internal const int RetreatEffect = 6089;
     internal const int BulletHellEffect = 6111;
+    // The portal of the first threshold's phase: AtlasBossPortalWarp, whose row keeps the portal open for 25 s
+    // (base_skill_effect_duration 25000) and whose clip is the rig's LongOpen.
+    internal const int PortalEffect = 6090;
+    internal const int BanishPlayerEffect = 6092;
     internal const int ElderMeleeEffect = 406;
     internal const int SiphonEffect = 9058;
     internal const int SlammingTentaclesEffect = 9062;
@@ -90,6 +95,110 @@ static class AtlasBosses
     internal const string FlickerSlamArt = ShaperArt + "teleport_slam/teleport_slam.ao";
     internal const string ShaperTeleportArt = ShaperArt + "instant_teleport/instant_teleport.ao";
     internal const string BulletHellCastArt = ShaperArt + "bullet_hell/cast/bullet_hell_cast.ao";
+    // The portal of the phase and the burst it leaves when it closes: the Shaper's own rig, not a map portal.
+    internal const string ShaperPortalArt = ShaperArt + "shaper_portal/rig.ao";
+    // The portal rig's own three clips: townportal (0, loop), townportalclose (1) and townportalopen (2). Its .ao names
+    // townportal as the default, so a portal object is drawn already open unless its door is told to open: the door and
+    // the Shaper's portal_open clip then disagree, which is what the animation mismatch was (reported 2026-11-19).
+    internal const uint ShaperPortalLoopClip = 0;
+    internal const uint ShaperPortalOpenClip = 2;
+    internal const string ShaperPortalCloseArt = ShaperArt + "portal_explode/explode.ao";
+    // The phase lasts the skill row's 25 s and lets one summon out every five of them. The clip that opens it is the
+    // rig's portal_open (44, 1500 ms).
+    internal const double PortalSeconds = 25;
+    // The skill's own cooldown: the portal of the rotation comes back every seventy-five seconds (the boss's table).
+    internal const double PortalCooldownSeconds = 75;
+    internal const double PortalClipSeconds = 1.5;
+    internal const double PortalSummonSeconds = 5;
+    internal const int PortalSummons = 5;
+    // The clips of his own rig the portal phase drives: portal_open (44, 1500 ms) is the opening the skill's action
+    // plays, and portal_hold (42, a 533 ms loop) is what he holds the portal with. The client's contact pools carry no
+    // portal pool at all, so the hold is the server's to send: without it he freezes in the opening pose for the whole
+    // twenty-five seconds. idle (34) puts him back when the portal closes.
+    internal const uint PortalOpenClip = 44;
+    internal const uint PortalHoldClip = 42;
+    internal const uint IdleClip = 34;
+    // The add a summon releases: GrantedEffect 3429's alternate_minion is SummonedSpecificMonsters 194, whose variety is
+    // 5664 (Roaming Gloom) — the smallest thing the Shaper can let through a portal of his own.
+    internal const string ShaperSummonId = "Metadata/Monsters/GuardianOfLunaris/GuardianOfLunarisGloomElemental";
+    // The threshold banishment throws the player into the Shaper's memory of an old place: the Path of Endurance
+    // (MapEndlessLedge2_*, in his own EndGameAtlasShaper* environments — the starry sky with the debris floating in it),
+    // where the memory of an old boss waits to be beaten before the way back opens. WorldAreas names that boss per area,
+    // so the boss needs no table of its own; which area he picks is the server's AI, which the client does not carry, so
+    // the pool is written here. Every entry is one of the level 84 ones (the fight's own level); the comments say which
+    // memory waits in each (confirmed against the original, live 2026-11-19).
+    internal static readonly string[] BanishAreas =
+    [
+        "MapEndlessLedge2_21_", // EndGameAtlasShaperPrison: Penitentiary Incarcerator
+        "MapEndlessLedge2_22", //  EndGameAtlasShaperPits: Olof, Son of the Headsman
+        "MapEndlessLedge2_19", //  EndGameAtlasShaperForest: Queen of the Great Tangle
+        "MapEndlessLedge2_29", //  the same
+        "MapEndlessLedge2_27", //  EndGameAtlasShaperBelly: Nightmare Manifest
+        "MapEndlessLedge2_25", //  EndGameAtlasShaperHouse: Tyrant
+        "MapEndlessLedge2_18", //  EndGameAtlasShaperHouse: Merveil, the Reflection and the Returned
+        "MapEndlessLedge2_28", //  the same
+        "MapEndlessLedge2_23", //  EndGameAtlasShaperDungeon: Piety the Empyrean
+        "MapEndlessLedge2_26_", // EndGameAtlasShaperDungeon: Shadow of the Vaal
+        "MapEndlessLedge2_20", //  EndGameAtlasShaperSceptre: Planus, Hollow Soul
+        "MapEndlessLedge2_30", //  EndGameAtlasShaperSceptre: The High Templar
+    ];
+    // The clip the banishment plays on him: the rig's banish (14), 1333 ms (its SpellProjectile contact is 533).
+    internal const double BanishClipSeconds = 1.333;
+    // When the way back opens at the latest, should the memory's boss not be placeable at all: a player is never left in
+    // there with nothing to do.
+    internal const double BanishTimeoutSeconds = 240;
+    // The dome over the middle of the arena the barrage leaves one safe spot in: Zana's own super shield, the one whose
+    // sound sits under MonsterSounds/AtlasBosses/Shaper/Zana/SuperShield, so it is the fight's own and not a guess. Its
+    // mesh reaches 215.986 units from the middle (immunityshield.sm) — 19.9 cells — and its three clips are start (once,
+    // 266 ms), loop (loop, 4000 ms) and end (once, 1000 ms), so like the portal it must be moved on to the loop by hand.
+    internal const string SafeBubbleArt = "Metadata/Effects/Spells/Masters/ZanaPlayer/zana_nodmg_shield.ao";
+    internal const double SafeBubbleRadius = 215.986 / (250.0 / 23.0);
+    internal const uint SafeBubbleLoopClip = 1;
+    // The chant and the ten waves it starts run their course in a little over six seconds; the dome is held for twice
+    // that so it never blinks out under a player who is standing in it, and the fight closes it by hand the moment the
+    // last wave is away.
+    internal const double SafeBubbleSeconds = 12;
+    // How far into the memory's return portal the player has to step for the way back to take him. The portal's own rig
+    // stands about as wide as he is tall, so a few cells round it is walking into it.
+    internal const double ReturnPortalRadius = 4;
+    // The Anomaly: the grey orb that comes in from the edge of the arena, hunts the player down slowly, and bursts where
+    // it catches him, leaving a vortex of cold on the ground. The orb is MonsterVarieties 5256
+    // (Metadata/Monsters/Anomaly/AnomalyShaperInfluence_, the Shaper's own influence variant) and its rig is the plain
+    // anomaly one: emerge (500 ms), idle loop, walk loop and the spellcast_aoe whose contact at 966 ms is the burst.
+    // The vortex it leaves is the game's own ground effect for it — GroundEffects row 169 names
+    // Metadata/Monsters/Anomaly/Vortex_UniqueRing.ao, played as ["loop"] and closed with its "end" clip; the rig's own
+    // three clips are start (466 ms), loop (966 ms, loopnoint) and end, so like the portal the loop has to be sent by
+    // hand. Its mesh reaches 205.445 units across (18.9 cells), which is the radius the burn is judged at.
+    internal const string AnomalyArt = "Metadata/Monsters/Anomaly/Anomaly.ao";
+    internal const uint AnomalyIdleClip = 2;
+    internal const string AnomalyVortexArt = "Metadata/Monsters/Anomaly/Vortex_UniqueRing.ao";
+    internal const uint AnomalyVortexStartClip = 2;
+    internal const uint AnomalyVortexLoopClip = 1;
+    internal const double AnomalyVortexStartSeconds = 0.466;
+    // What the burn is judged at: the vortex's own mesh, 205.445 units across (18.9 cells).
+    internal const double AnomalyVortexRadius = 205.445 / (250.0 / 23.0);
+    // The orb's own mesh reaches 106.375 units (9.8 cells) from its middle, and it is drawn at that scale because the
+    // server's effect object carries no ModelSizeMultiplier: it bursts when that surface has reached the player, which
+    // is what the player sees touch him.
+    internal const double AnomalyTouchRadius = 106.375 / (250.0 / 23.0);
+    // How fast it hunts. Slower than a player's walk, which is the whole counterplay: lead it away, step aside, and the
+    // ground it leaves is where you were — or stand and fight and it catches you.
+    internal const double AnomalySpeedCells = 4.0;
+    // One orb at a time, at the rate the fight's stage calls for: the player's own readings of the original (live
+    // 2026-11-19) put the first stage at about one every 20 s, the second at 15 s and the third at 10 s.
+    internal const double AnomalyGapStageOne = 20;
+    internal const double AnomalyGapStageTwo = 15;
+    internal const double AnomalyGapStageThree = 10;
+    // The Shaper's own variant of the vortex lasts 8 s (StatSet 5834, base_skill_effect_duration 8000 — the sibling
+    // variants of the same skill override it with infinite_skill_effect_duration), but the ground behind it stays for
+    // the rest of the fight in the fight the player remembers ("a permanent white circle", live 2026-11-19), so the
+    // effect is kept far longer than any fight lasts and only the arena's own cleanup takes it away.
+    internal const double AnomalyVortexSeconds = 3600;
+    // The orb is not on a timer in the original either: it drifts until it catches someone.
+    internal const double AnomalyOrbSeconds = 3600;
+    // How often a player standing in a vortex is burnt: the same tenth of a second the beam uses, so the degen reads as
+    // one continuous number rather than as chunks.
+    internal const double AnomalyTickSeconds = 0.1;
     internal const string ElderShieldArt = ElderArt + "immune_shield/immune_shield.ao";
     internal const string ElderShieldOffArt = ElderArt + "immune_shield/immune_shield_off.ao";
     internal const string ElderSiphonArt = ElderArt + "siphon/siphon_cone.ao";
@@ -120,9 +229,11 @@ static class AtlasBosses
     // bullet-hell ring (375 units/s, collision radius 3) and the Elder's doom shot (600, radius 2), as Projectiles.dat
     // lists them. Speed is the row's own figure, the one ProjectileSpeed.CellsPerSecond reads.
     // Both shots pierce (the skills' own stat sets carry always_pierce): the orbs fly through the player and the nova's
-    // twelve pass on.
+    // twelve pass on. The ring's twelve are not one instant: the client's own ActionType spreads them over its +992
+    // window, one every 83 ms, so a wave is a ring that grows as it turns, not a wall of twelve (sub_141BB6940).
     internal static SkillCatalog.MonsterProjectileInfo BulletHellShot { get; } =
-        new("Metadata/Projectiles/ShaperBulletHellProjectile", 375, false, 3) { Count = 12, SpreadRadians = Math.Tau, Pierce = -1 };
+        new("Metadata/Projectiles/ShaperBulletHellProjectile", 375, false, 3)
+        { Count = 12, SpreadRadians = Math.Tau, Pierce = -1, SequentialDelay = ProjectileRuntime.Time(0.992 / 12) };
     internal static SkillCatalog.MonsterProjectileInfo DoomShot { get; } =
         new("Metadata/Projectiles/ElderProjectileDoom", 600, false, 2);
     // The accelerating projectiles: the Shaper's three celestial orbs. Projectiles.dat's ShaperProjectile starts at 5
@@ -163,17 +274,60 @@ static class AtlasBosses
     // The rig's teleportslam_appear is 1500 ms long and its contact is at 800 ms: the client stretches the clip to the
     // action's time, so the contact is this fraction of it.
     internal const double FlickerSlamClipSeconds = 1.5;
-    internal const double FlickerSlamRadius = 9;
+    /// <summary>The slam's ring: the skill's own art. The teleport_slam mesh's box is ±226.152 world units, and a world
+    /// unit is 23/250 of a cell, so the ring the client draws reaches 20.8 cells out. The damage needs to reach at least
+    /// as far as the ring does, or a player standing just inside it takes nothing (reported 2026-11-18: "the radius is
+    /// clearly smaller than the visual"); it is set to fifty because the ring reads larger than the mesh's own bounds
+    /// in play and the slam is meant to be a wide, must-move-away area (requested 2026-11-18: "make it fifty").</summary>
+    internal const double FlickerSlamRadius = 50;
     internal const double FlickerSlamDamageFactor = 3.0;
+    // The whole slam the client plays for the skill's action is two clips, at their authored lengths: the Shaper sinks
+    // (the rig's teleportslam_disappear, 1000 ms, its contact at 566) and then comes down (teleportslam_appear,
+    // 1500 ms, its contact = the fist on the ground at 800). The action's length is their sum, so the clock the hit has
+    // to follow is: vanish 1.0 s, then 0.8 s into the arrival = 1.8 s, with 0.6 s after that to stand up again. Judging
+    // it at the appear clip alone hit while he was still in the air (reported 2026-11-18: "the damage still lands while
+    // he raises his arms").
+    internal const double FlickerSlamVanishSeconds = 1.0;
+    /// <summary>The slam's whole motion: the vanish clip and the arrival clip, as the client plays them.</summary>
+    internal const double FlickerSlamSeconds = FlickerSlamVanishSeconds + FlickerSlamClipSeconds;
+    /// <summary>When the fist reaches the ground, from the start of that motion.</summary>
+    internal const double FlickerSlamImpactSeconds = FlickerSlamVanishSeconds + FlickerSlamContactSeconds;
+    /// <summary>How long he stands over the crack before the next skill. Without it the arrival is still playing when
+    /// the next action arrives and the two animations overlap (reported 2026-11-18: the orb volley came straight after
+    /// a slam and the two clips ran into each other).</summary>
+    internal const double FlickerSlamPauseSeconds = 0.6;
+    // The blink-slam's reach: he will not slam from arm's length (the melee takes that) and not from across the map.
+    internal const double FlickerSlamMinRange = 6;
+    internal const double FlickerSlamMaxRange = 70;
     // The Celestial Beam is a line from the Shaper to the point he aimed at; the data gives it no width, so this is the
     // development figure (cells).
     // The beam's ground is a wide straight band: this is its half-width, so the whole band is twice this. The art the
     // client draws opens into a mouth about thirty cells across, so a player standing in that light is inside the band
     // and burns (the data gives the beam no width, so the width is our figure).
-    internal const double BeamWidthCells = 12;
+    internal const double BeamWidthCells = 17.9;
+    // How far the beam's band reaches along the way he aimed (cells). The client's own hit query clamps its ray at 60
+    // (sub_141A1F000 in the action type), but the art the client draws for that same cast is **not** clamped: the beam
+    // rig's mesh (celestialbeam.sm, y from -3135.54 to 189.271 world units) runs 3135.54 / (250/23) = 288 cells from the
+    // ball at its origin, and the client draws every one of them. Judging only the first 60 of those 288 was what made
+    // the band look far shorter than the beam (reported 2026-11-18: the burn stopped while the player was still standing
+    // in the light), so the band is the art's own length: the damage ends where the beam visibly ends.
+    internal const double BeamLengthCells = 288;
     // How far the Shaper may beam at a player (cells). The skill's own rows carry no range, so this is a development
     // figure too: without one the beam reached across the whole area.
-    internal const double BeamRange = 30;
+    /// <summary>How far away he starts the beam. The skill has no range stat of its own, so this is our figure; it was
+    /// thirty, and the player could not be burnt at the far end of the ray the client draws (reported 2026-11-18:
+    /// "twenty-four cells is not enough, make it forty-eight"). The band itself runs to
+    /// <see cref="BeamLengthCells"/>, so raising this is what puts a player far along the ray inside it at all.</summary>
+    internal const double BeamRange = 48;
+    // How close a player may stand and still be pelted with the accelerating orbs (cells). The skill's rows give this
+    // throw no minimum range, and the record is a projectile that accelerates away from him, so at arm's length the
+    // three throws landed six milliseconds after the cast and nothing flew: close in he melees or slams instead.
+    internal const double OrbRange = 20;
+    // The distance he tries to keep (cells). He is a ranged boss: the orbs and the beam are his damage and the melee is
+    // for a player who walks into him, so he closes only to here. This is also what makes a throw a flight worth
+    // watching -- the release point sits half way to the aim (ProjectileHostile's ahead clamp), so a shot from 20 cells
+    // shows a ball crossing the last ten, where one from 6 shows nothing.
+    internal const double CastRange = 22;
 
     internal static bool IsShaper(MonsterCatalog.Variety? variety) => variety?.Id is Shaper or ShaperUberElder;
     internal static bool IsElder(MonsterCatalog.Variety? variety) => variety?.Id is Elder or ElderUber;
@@ -360,15 +514,31 @@ static class AtlasBosses
     /// action's time, and the skill record carries the same number as its cast time, so the two must be one value:
     /// when they differ the client animates a cast the server never meant (live 2026-11-14: the record said 2500 ms
     /// for the Celestial Beam, so the client charged 2.5 s while the server's ground burned from the first second).
-    /// The beam's own row says 1000 ms and the client plays the rig's 2.5 s beam_start stretched to that; a skill with
-    /// its own clip plays the clip whole.
+    /// A skill with its own clip plays the clip whole, so its action is the clip's own length, and the record must say
+    /// that: the beam's row reports 1000 ms, and with that in the record the client cut the rig's 2.5 s beam_start down
+    /// to it, so the beam stood on screen from +1.5 s while the server only began to burn at +2.5 s and the last 1.8 s
+    /// of the burn outlived it (live 2026-11-20, 163 frames against the frame-numbered capture).
+    /// </summary>
     internal static double ActionSeconds(ClientState conn, MonsterCatalog.Variety variety, int effect,
         SkillCatalog catalog)
     {
-        if (effect == CelestialBeamEffect) return Math.Max(0.3, catalog.CastTimeMs(effect) / 1000.0);
+        // Two actions are motions the fight composes out of clips rather than one clip of its own: the slam plays the
+        // vanish clip and then the arrival clip (1000 + 1500 ms), and the banish plays the rig's banish (1333 ms).
+        // Their rows report 2000 and 1000 ms, so a record built from the rows alone would cut both animations short -
+        // the same fault the beam had. The lengths here are the ones the fight itself runs, so the record and the
+        // action stay one number.
+        if (ComposedSeconds(effect) is double composed) return composed;
         if (ClipFor(conn, variety, effect) is { LengthMs: > 0 } clip) return clip.LengthMs / 1000.0;
         return Math.Max(0.3, catalog.CastTimeMs(effect) / 1000.0);
     }
+
+    /// <summary>The actions whose length is a motion the fight composes out of clips, not one clip of their own.</summary>
+    internal static double? ComposedSeconds(int effect) => effect switch
+    {
+        FlickerSlamEffect => FlickerSlamSeconds,
+        BanishPlayerEffect => BanishClipSeconds,
+        _ => null,
+    };
 
     /// The clip the client plays for one of the boss's skills, from the variety's ACT pool for the skill's animation
     /// key (client.db monster_contact_clips). Null when the variety has no pool for that key, which is most of them: the
