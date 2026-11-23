@@ -162,6 +162,46 @@ handler), `deser*.c` (component deserializers), `m*.c` (message classes), `gor*.
 
 Run with `python -I` (isolated) and add `-X utf8` when the output may contain non-ASCII (`dis.py` string hints).
 
+### 2.1 Byte-level helpers (`scripts/re/static/*.py`, no dependencies)
+
+These read the PE themselves, so they need neither `pefile` nor `capstone` nor a Ghidra/IDA session, and they finish in
+seconds. **They default to `Client/Game.patched.exe`**, unlike the helpers above, which default to `Client/Game.exe`: the
+two files are the same size but not the same bytes (md5 `bf1c2988…` against `a8fe7432…`), so an address from one is
+wrong in the other. Pass `--exe PATH` to switch.
+
+| Script | Usage | Notes |
+|---|---|---|
+| `pe.py` | imported | section table with **the image base added** (the table holds RVAs; comparing those to a VA silently reads zero bytes), 16 data directories, a `vtable()` that stops at the first non-code pointer |
+| `xdata.py` | `func <va>…`, `stats` | exact function bounds from the `.pdata` `RUNTIME_FUNCTION` entries plus `.xdata` `UNWIND_INFO` (prolog, frame register, handler, `UWOP` list) |
+| `xrefs.py` | `vtable <va>…`, `imm <v>…`, `callers <va>…`, `bytes "<hex>"` | RIP-relative operand scanning, with `??` and `?4`/`4?` wildcards in `bytes`; `callers` reads `E8 rel32` only |
+| `actctors.py` | `--row N`, `--out DIR` | `ActionTypes.HASH16` → the constructor that registers it: the **nearest following** `lea` of a vtable |
+| `verify_ctors.py` | `--row N`, `--json` | falsifies that table: the imm site inside a `.pdata` function, that body loading the same vtable, a legal vtable |
+| `vt_owner.py` | `<vtable>…`, `--hash H` | that chain in one call: references to the vtable, each owner's bounds, and the `ActionTypes` row the owner's hash names |
+| `rtti.py` | `probe <vtable>…`, `scan` | whether type information is present: is `*(vt-8)` in `.rdata`, and does any `.rdata` locator resolve to a `.?AV…` string |
+| `names.py` | `--scan`, `--module X`, `--grep RE`, `--all` | the enclosing function and class chain of each lambda descriptor |
+
+What the code could not tell us, and these found:
+
+- **`.pdata` is not a table of contiguous function bodies.** 148,967 entries: 104,696 `real`, 44,271 `chained` (a split
+  body, or a thunk continuing elsewhere). Taking `[begin, end)` as the whole function truncates a fifth of them.
+- **A constructor registers its vtable with the `lea` that follows the `mov edx, hash`** — the *nearest* one, not any `lea`
+  within a window. Every constructor also loads the base this-adjust vtable `0x14323e408` a few bytes earlier, so a window
+  search answers with the base class for every row. `verify_ctors.py` finds 99.6% of 1,680 entries inside a function, 98.5%
+  loading their own vtable, 98.5% with a legal vtable; the rest are rows whose hash is shared and dispatched through one
+  helper, e.g. rows 173 and 336.
+- **The type-descriptor strings are in `.data`, not `.rdata`** (5,320 `.?AV` occurrences, none in `.rdata`), so a
+  `.rdata`-only scan reports "no RTTI" for the wrong reason. With every section scanned the answer is unchanged --
+  664,021 `signature == 1` candidates, 0 whose type descriptor names a string -- so the build is `/GR-` and no class name
+  can be read off a vtable.
+- **No code refers to the descriptors.** `names.py --xrefs` finds no RIP-relative reference in `.text` to any of the
+  5,433 strings, so the 825 function names recoverable from lambda descriptors (across 53 modules) carry a module and a
+  class chain but **no address**. Use them as vocabulary when reading pseudocode, never as symbols.
+
+Their tests run without the client: `python -m unittest discover -s scripts/re/tests` builds a small PE in a temporary
+file for the address, `.pdata` and unwind arithmetic, and skips the client-asserting cases when `Client/Game.patched.exe`
+is absent. Those assert invariants that survive a patch (a vtable ends where its slots stop being code, no locator
+resolves, no `.text` reference to a descriptor), not fixed addresses.
+
 ## 3. GGPK file dump (`scripts/re/ggdump`)
 
 ```bash
