@@ -1,4 +1,4 @@
--- The unique item catalogue (from Path of Building's Export/Uniques, scripts/re/unique_items.py) and the jewel, timeless, tattoo and jewel-art catalogues (were the Seed arrays in code).
+-- The unique item catalogue (from Path of Building's Export/Uniques, F:/LocalExile-RE-Database/scripts/re/unique_items.py) and the jewel, timeless, tattoo and jewel-art catalogues (were the Seed arrays in code).
 INSERT INTO catalog_entries (kind, key, payload, enabled) VALUES
 ('radius_jewel', 'Anatomical Knowledge|Cobalt Jewel', '{"Name":"Anatomical Knowledge","Base":"Cobalt Jewel","GlobalMods":["MaximumLifeUniqueJewel52"],"ConversionMod":"LifePerIntelligenceInRadusUniqueJewel52","Limit":0,"Level":1,"Corrupted":false,"Radius":1500,"Variants":null,"ExtraConversionMods":null,"VariantKeepsConversionMod":false}', 1),
 ('radius_jewel', 'Brute Force Solution|Cobalt Jewel', '{"Name":"Brute Force Solution","Base":"Cobalt Jewel","GlobalMods":["IntelligenceUniqueJewel35"],"ConversionMod":"JewelStrToIntUniqueJewel35","Limit":0,"Level":1,"Corrupted":false,"Radius":0,"Variants":null,"ExtraConversionMods":null,"VariantKeepsConversionMod":false}', 1),
