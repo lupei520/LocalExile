@@ -10,23 +10,89 @@ using GameServer.Core;
 /// </summary>
 public sealed class MapDevice
 {
+    /// <summary>Optional plumbing hook installed by the Portals module so modules can open a portal ring around the
+    /// player's active Map Device without placing game rules in Gateway.</summary>
+    public static Func<Player, MapArea, MapMods?, IReadOnlyDictionary<string, string>?, int, Task<OpenMap?>>? OpenPortalsFromDevice;
+
     /// <summary>Portals one activation opens; each takes one player into the map once.</summary>
     public const int PortalCount = 6;
 
     public const string CampaignDeviceArea = "2_7_5_1", CampaignMapArea = "2_7_5_map",
         CampaignDeviceType = "Metadata/QuestObjects/Act7/MaligaroOrrery",
         CampaignMapItem = "Metadata/Items/QuestItems/Act7/MaligaroMap";
+    /// <summary>Karui Shores (Epilogue War Room) interactive Map Device overlaying camp.arm's FlashBack_MapDevice_01.</summary>
+    public const string EndgameTownArea = "2_11_endgame_town",
+        EndgameTownDeviceType = "Metadata/MiscellaneousObjects/MapDevice";
+    public const int EndgameTownDeviceX = 885, EndgameTownDeviceY = 953;
+    public const float EndgameTownDeviceRotation = 1.39626f;
     public static readonly uint CampaignMapHash = InstanceEntities.ObjectTypeHash(CampaignMapItem);
 
-    public static bool AcceptsItem(uint typeHash, string itemClass) =>
-        typeHash == CampaignMapHash || AcceptsClass(itemClass);
+    public static bool AcceptsItem(uint typeHash, string itemClass, Player? player = null) =>
+        typeHash == CampaignMapHash || IsRecipeItem(typeHash) || AcceptsClass(itemClass)
+        || GameEvents.AllowsMapDeviceItem(player, typeHash, itemClass);
 
     /// <summary>ItemClasses Ids the slots take.</summary>
     public const string MapClass = "Map", MapKeyClass = "MapKey", FragmentClass = "MapFragment",
-        MiscClass = "MiscMapItem", VaultClass = "VaultKey";
+        MiscClass = "MiscMapItem", VaultClass = "VaultKey", MemoryLineClass = "MemoryLine";
 
     public static bool AcceptsClass(string itemClass) =>
         itemClass is MapClass or MapKeyClass or FragmentClass or MiscClass or VaultClass;
+
+    public static bool AcceptsMemoryLineClass(string itemClass) =>
+        AcceptsClass(itemClass) || itemClass == MemoryLineClass;
+
+    static HashSet<uint>? _mavenInvitationHashes;
+    static HashSet<uint>? _recipeItemHashes;
+
+    /// <summary>Whether <paramref name="typeHash"/> is one of the Maven invitations (MapDeviceRecipes <c>MavenFight</c>
+    /// / <c>MavenFights.BaseItemType</c>, including QuestItem invitations <c>MavenMapAtlas1..4</c>).</summary>
+    public static bool IsMavenInvitation(uint typeHash)
+    {
+        if (typeHash == 0) return false;
+        var hashes = _mavenInvitationHashes ??= LoadRecipeHashes(mavenOnly: true);
+        return hashes.Contains(typeHash);
+    }
+
+    /// <summary>Whether <paramref name="typeHash"/> is listed in any MapDeviceRecipes row (e.g. QuestItem invitations).</summary>
+    public static bool IsRecipeItem(uint typeHash)
+    {
+        if (typeHash == 0) return false;
+        var hashes = _recipeItemHashes ??= LoadRecipeHashes(mavenOnly: false);
+        return hashes.Contains(typeHash);
+    }
+
+    static HashSet<uint> LoadRecipeHashes(bool mavenOnly)
+    {
+        var hashes = new HashSet<uint>();
+        if (!ClientTables.Has("BaseItemTypes")) return hashes;
+        var baseItems = ClientTables.Table("BaseItemTypes");
+        int baseCount = baseItems.Count;
+        void AddRow(int row)
+        {
+            if (row < 0 || row >= baseCount) return;
+            if (baseItems[row].Text("Id") is { Length: > 0 } id)
+                hashes.Add(InstanceEntities.ObjectTypeHash(id));
+        }
+        if (mavenOnly)
+        {
+            if (ClientTables.Has("MavenFights"))
+                foreach (var row in ClientTables.Table("MavenFights"))
+                    if (row.IntOrNull("BaseItemType") is int itemRow) AddRow(itemRow);
+            if (ClientTables.Has("MapDeviceRecipes"))
+                foreach (var row in ClientTables.Table("MapDeviceRecipes"))
+                    if (string.Equals(row.Text("Id"), "MavenFight", StringComparison.Ordinal))
+                        foreach (int itemRow in row.Ints("RecipeItems")) AddRow(itemRow);
+        }
+        else if (ClientTables.Has("MapDeviceRecipes"))
+        {
+            foreach (var row in ClientTables.Table("MapDeviceRecipes"))
+            {
+                if ((row.IntOrNull("WorldArea") ?? 0) <= 0) continue;
+                foreach (int itemRow in row.Ints("RecipeItems")) AddRow(itemRow);
+            }
+        }
+        return hashes;
+    }
 
     /// <summary>The area a map item opens: WorldAreas HASH16, Id and name, the map's tier and the level it plays at.</summary>
     public sealed record MapArea(ushort Hash16, string Id, string Name, int Tier)
@@ -34,18 +100,27 @@ public sealed class MapDevice
         /// <summary>The area level: the WorldAreas level for old area-named maps, or the map tier's level for generic
         /// maps. 0 leaves the client's own WorldAreas level in place.</summary>
         public int Level { get; init; }
+
+        /// <summary>Whether a map device run for this area uses the owner's Atlas stats.</summary>
+        public bool UsesAtlas { get; init; } = true;
+        public string? DivinationCardArea { get; init; }
     }
 
     private readonly Dictionary<uint, MapArea> _byItemType;
+    private readonly Dictionary<uint, MapArea> _uniqueByWord;
     private readonly AtlasCatalog? _atlas;
     private readonly MapRunCatalog _runs;
     private readonly List<MapArea?> _worldAreas;
     private readonly HashSet<ushort> _recipeAreas;
 
+    /// <param name="uniqueByWord">The legendary maps (UniqueMaps) by their name's Words HASH32: the area a unique map
+    /// opens. 3.29 builds most of them on the generic tier-1 base, so the base alone names no area of its own.</param>
     public MapDevice(IReadOnlyDictionary<uint, MapArea> byItemType, AtlasCatalog? atlas = null,
-        MapRunCatalog? runs = null, IReadOnlyList<MapArea?>? worldAreas = null)
+        MapRunCatalog? runs = null, IReadOnlyList<MapArea?>? worldAreas = null,
+        IReadOnlyDictionary<uint, MapArea>? uniqueByWord = null)
     {
         _byItemType = new(byItemType);
+        _uniqueByWord = uniqueByWord is null ? [] : new(uniqueByWord);
         _atlas = atlas;
         _runs = runs ?? new MapRunCatalog(new Dictionary<int, MapRunCatalog.Fragment>(), []);
         _worldAreas = worldAreas is null ? [] : [.. worldAreas];
@@ -53,6 +128,9 @@ public sealed class MapDevice
             .Where(r => r.WorldArea >= 0 && r.WorldArea < _worldAreas.Count && _worldAreas[r.WorldArea] is not null)
             .Select(r => _worldAreas[r.WorldArea]!.Hash16)];
     }
+
+    /// <summary>The portal variation (0x8f Index) of the recipe that opens the WorldAreas row; 0 when it has none.</summary>
+    public ushort RecipePortalVariation(int worldArea) => _runs.PortalVariationOfArea(worldArea);
 
     /// <summary>Maps.dat: each map's BaseItemTypes row, by its HASH32 (<paramref name="hashOfRow"/>), to its regular area.
     /// Empty when the tables are missing.</summary>
@@ -79,7 +157,46 @@ public sealed class MapDevice
         }
         var worldAreas = LoadWorldAreas(folder);
         return new MapDevice(byType, catalog is null ? null : new AtlasCatalog(catalog, folder),
-            MapRunCatalog.Load(folder), worldAreas);
+            MapRunCatalog.Load(folder), worldAreas, LoadUniqueMaps());
+    }
+
+    /// <summary>UniqueMaps: each legendary map's name word (Words HASH32) to its WorldAreasKey. The level is the higher
+    /// of the Maps row's tier level (Rewritten Distant Memory: tier 15, level 82, where its WorldAreas level is 68) and
+    /// its WorldAreas level (Cortex: WorldAreas level 79, while its legacy Maps row is tier 4). Names on more than one
+    /// row (The Beachhead) keep the first as the fallback when the base itself does not name a tier.</summary>
+    static Dictionary<uint, MapArea> LoadUniqueMaps()
+    {
+        var byWord = new Dictionary<uint, MapArea>();
+        if (!ClientTables.Has("UniqueMaps") || !ClientTables.Has("Words") || !ClientTables.Has("WorldAreas")) return byWord;
+        var words = ClientTables.Table("Words");
+        var areas = ClientTables.Table("WorldAreas");
+        var tierOf = new Dictionary<int, int>();
+        if (ClientTables.Has("Maps"))
+            foreach (var row in ClientTables.Table("Maps"))
+                if (row.IntOrNull("Unique_WorldAreasKey") is int ua) tierOf.TryAdd(ua, row.Int("Tier"));
+        foreach (var unique in ClientTables.Table("UniqueMaps"))
+        {
+            if (unique.IntOrNull("WordsKey") is not int w || w < 0 || w >= words.Count
+                || unique.IntOrNull("WorldAreasKey") is not int area || area < 0 || area >= areas.Count) continue;
+            var wa = areas[area];
+            int areaLevel = wa.Int("AreaLevel");
+            int tier = tierOf.GetValueOrDefault(area);
+            int level = tier > 0 ? Math.Max(MapLevel(tier), areaLevel) : areaLevel;
+            byWord.TryAdd(words[w].UInt("HASH32"), new MapArea((ushort)wa.Int("HASH16"), wa.Text("Id") ?? "",
+                unique.Text("Name") ?? wa.Text("Name") ?? "", tier)
+            {
+                Level = level,
+            });
+        }
+        return byWord;
+    }
+
+    /// <summary>The area a unique map with these name words opens, or null when none is a legendary map's.</summary>
+    public MapArea? UniqueAreaOf(IReadOnlyList<uint> nameWords)
+    {
+        foreach (uint word in nameWords)
+            if (_uniqueByWord.TryGetValue(word, out var area)) return area;
+        return null;
     }
 
     static List<MapArea?> LoadWorldAreas(string folder)
@@ -111,6 +228,7 @@ public sealed class MapDevice
 
     /// <summary>Whether a map opens this area (WorldAreas HASH16): it gets a portal back to the hideout.</summary>
     public bool IsMapArea(ushort hash16) => _byItemType.Values.Any(a => a.Hash16 == hash16)
+        || _uniqueByWord.Values.Any(a => a.Hash16 == hash16)
         || _atlas?.Layouts.Any(l => l.Hash16 == hash16) == true || _recipeAreas.Contains(hash16);
 
     /// <summary>One item in the slots: its type, class, BaseItemTypes row, rolled mods and quality.</summary>
@@ -128,6 +246,12 @@ public sealed class MapDevice
         public bool Corrupted { get; init; }
         public string BaseId { get; init; } = "";
 
+        /// <summary>The item's name words (Words HASH32): a unique map's name, which picks its legendary area.</summary>
+        public IReadOnlyList<uint> NameWords { get; init; } = [];
+
+        /// <summary>The full source item in the Map Device slot when available (for custom item components).</summary>
+        public Item? SourceItem { get; init; }
+
         public bool IsMap =>
             Class is MapClass or MapKeyClass
             || Components is { } c && (c.Contains("Map") || c.Contains("MapKey"));
@@ -135,7 +259,20 @@ public sealed class MapDevice
 
     /// <summary>The area a successful Activate opens, the mods that instance plays with, and the first slot's
     /// BaseItemTypes row (a Maven invitation: <see cref="MapBossFights.Witnesses"/>).</summary>
-    public sealed record Opening(MapArea Area, MapMods Mods, int ItemRow = 0);
+    public sealed record Opening(MapArea Area, MapMods Mods, int ItemRow = 0)
+    {
+        /// <summary>AtlasPrimordialBossOptions selection from C→S 0xd8/0x297 (0 none, 1 Maven, 2 Eater, 3 Exarch).</summary>
+        public byte BossOption { get; init; }
+
+        /// <summary>The recipe's MicrotransactionPortalVariations Index its portals are drawn with (0: the owner's cosmetic).</summary>
+        public ushort PortalVariation { get; init; }
+
+        /// <summary>Pantheon soul to capture when a Divine Vessel was placed with a matching map.</summary>
+        public PantheonCatalog.Soul? PantheonSoul { get; init; }
+
+        /// <summary>Optional serializable module metadata attached during <c>GameEvents.MapOpening</c> and forwarded to the opened map run.</summary>
+        public IReadOnlyDictionary<string, string>? ContentData { get; init; }
+    }
 
     /// <summary>
     /// What Activate does with these slots: one map (its affixes and the scarabs/fragments' MapFragmentMods), or a
@@ -144,7 +281,7 @@ public sealed class MapDevice
     /// </summary>
     public Opening? Check(IReadOnlyList<Slot> slots, out string why) => Check(slots, null, null, out why);
 
-    public Opening? Check(IReadOnlyList<Slot> slots, string? character, ModCatalog? mods, out string why, bool campaign = false)
+    public Opening? Check(IReadOnlyList<Slot> slots, string? character, ModCatalog? mods, out string why, bool campaign = false, Player? player = null)
     {
         why = "";
         if (campaign)
@@ -159,20 +296,60 @@ public sealed class MapDevice
             why = "Maligaro's Sanctum is not available.";
             return null;
         }
-        if (slots.FirstOrDefault(s => !AcceptsClass(s.Class) && !s.IsMap && s.Class.Length > 0) is { Class: not null } wrong)
+        var maps = slots.Where(s => s.IsMap).ToList();
+        if (slots.Any(s => s.Class == MemoryLineClass))
+        {
+            // Memory Line items are resolved by the Atlas module's GameEvents.MapOpening subscriber.
+            why = "Place a valid Memory Line or select an active Memory Line.";
+            return null;
+        }
+        if (maps.Count == 0 && _runs.Match([.. slots.Select(s => s.BaseRow)]) is { } earlyRecipe
+            && !string.Equals(earlyRecipe.Id, "MaligaroMap", StringComparison.Ordinal)
+            && AreaOfWorld(earlyRecipe) is { } earlyArea)
+            return new Opening(earlyArea, mods is null ? MapMods.None : _runs.OfRecipe(earlyRecipe, mods),
+                slots.Count > 0 ? slots[0].BaseRow : 0) { PortalVariation = earlyRecipe.PortalVariation };
+        if (slots.FirstOrDefault(s => !AcceptsClass(s.Class) && !s.IsMap && s.Class.Length > 0 && !AcceptsItem(s.TypeHash, s.Class, player)) is { Class: not null } wrong)
         {
             why = $"{wrong.Name} cannot be used in the Map Device: only maps and map fragments can.";
             return null;
         }
-        var maps = slots.Where(s => s.IsMap).ToList();
         if (maps.Count > 1) { why = "Only one map can be activated at a time."; return null; }
         if (maps.Count == 1)
         {
-            MapArea? area = AreaOf(maps[0].TypeHash);
+            // A legendary map opens its own area, whatever base it is built on (the tier-1 key, or a MapWorlds base
+            // whose regular area is the ordinary map's). Keep a dedicated unique base (The Beachhead's mid/high bases)
+            // when it already points directly at a unique area.
+            MapArea? baseArea = AreaOf(maps[0].TypeHash);
+            MapArea? uniqueArea = maps[0].Rarity == ItemRarity.Unique ? UniqueAreaOf(maps[0].NameWords) : null;
+            MapArea? area = baseArea is not null && uniqueArea is not null
+                && string.Equals(baseArea.Name, uniqueArea.Name, StringComparison.Ordinal)
+                ? baseArea
+                : uniqueArea ?? baseArea;
             if (area is null && _atlas?.TierOf(maps[0].TypeHash) is int tier)
             {
                 if (_atlas.Selected(character) is { } layout)
-                    area = new(layout.Hash16, layout.Id, layout.Name, tier) { Level = MapLevel(tier) };
+                {
+                    int level;
+                    if (layout.RequiresSpecificItem)
+                    {
+                        if (layout.RequiredKeyHash is not uint required || maps[0].TypeHash != required)
+                        {
+                            why = $"{layout.Name} requires its own map item.";
+                            return null;
+                        }
+                        level = Math.Max(MapLevel(tier), layout.AreaLevel);
+                    }
+                    else
+                    {
+                        if (_atlas.IsSpecialKey(maps[0].TypeHash))
+                        {
+                            why = $"{maps[0].Name} cannot be used on {layout.Name}.";
+                            return null;
+                        }
+                        level = MapLevel(tier);
+                    }
+                    area = new(layout.Hash16, layout.Id, layout.Name, tier) { Level = level };
+                }
                 else
                 {
                     why = "No Atlas layout is available: extract AtlasNode.dat and WorldAreas.dat.";
@@ -182,11 +359,21 @@ public sealed class MapDevice
             if (area is null) { why = $"{maps[0].Name} opens no known area."; return null; }
             var extras = slots.Where(s => !s.IsMap).ToList();
             if (!_runs.FragmentsAllowed(extras, area.Level, out why)) return null;
-            return new Opening(area, mods is null ? MapMods.None : _runs.Of(slots, mods));
+            PantheonCatalog.Soul? pantheonSoul = null;
+            if (extras.Any(s => PantheonCatalog.IsDivineVessel(s.BaseId)))
+            {
+                pantheonSoul = PantheonCatalog.Default?.SoulForArea(area.Id);
+                if (pantheonSoul is null)
+                {
+                    why = $"{area.Name} has no Pantheon soul to capture with a Divine Vessel.";
+                    return null;
+                }
+            }
+            return new Opening(area, mods is null ? MapMods.None : _runs.Of(slots, mods)) { PantheonSoul = pantheonSoul };
         }
         if (_runs.Match([.. slots.Select(s => s.BaseRow)]) is { } recipe && AreaOfWorld(recipe) is { } recipeArea)
             return new Opening(recipeArea, mods is null ? MapMods.None : _runs.OfRecipe(recipe, mods),
-                slots.Count > 0 ? slots[0].BaseRow : 0);
+                slots.Count > 0 ? slots[0].BaseRow : 0) { PortalVariation = recipe.PortalVariation };
         why = maps.Count == 0 && slots.Count > 0
             ? "These items do not open an area."
             : "Put a map into the Map Device first.";
@@ -212,8 +399,18 @@ public sealed class MapDevice
         public bool EntryPending { get; init; }
         public int PortalsLeft => Left.Count;
         public Origin? ReturnTo { get; init; }
+        /// <summary>The recipe's portal variation (<see cref="Opening.PortalVariation"/>); 0 draws the owner's cosmetic.</summary>
+        public ushort PortalVariation { get; init; }
         /// <summary>The device's exact source instance and arrival cell, retained independently of return routing.</summary>
         public Origin? Entrance { get; init; }
+        /// <summary>Selected AtlasPrimordialBossOptions value (0 none, 1 Maven, 2 Eater of Worlds, 3 Searing Exarch).</summary>
+        public byte BossOption { get; init; }
+
+        /// <summary>Pantheon soul bound to this map run when opened with a Divine Vessel.</summary>
+        public PantheonCatalog.Soul? PantheonSoul { get; init; }
+
+        /// <summary>Module metadata forwarded from the map device opening.</summary>
+        public IReadOnlyDictionary<string, string>? ContentData { get; init; }
     }
 
     public sealed record Origin(ushort Area, ulong Instance, int X, int Y);
@@ -223,11 +420,30 @@ public sealed class MapDevice
     /// last portal is taken or the owner opens another map, and guests see the same one.</summary>
     public sealed record Run(string Owner, MapArea Area, MapMods Mods, int ItemRow = 0, Origin? ReturnTo = null)
     {
-        public static Run Of(string owner, OpenMap map) => new(owner, map.Area, map.Mods, map.ItemRow, map.ReturnTo);
+        public static Run Of(string owner, OpenMap map) => new(owner, map.Area, map.Mods, map.ItemRow, map.ReturnTo)
+        {
+            Atlas = map.Area.UsesAtlas,
+            BossOption = map.BossOption,
+            PortalVariation = map.PortalVariation,
+            PantheonSoul = map.PantheonSoul,
+            ContentData = map.ContentData,
+        };
 
         /// <summary>The run is an Atlas map: the atlas tree, the tier block and the device stats apply. False for a run a
         /// module starts with its own mods (only those mods' stats apply).</summary>
         public bool Atlas { get; init; } = true;
+
+        /// <summary>The recipe's portal variation (<see cref="Opening.PortalVariation"/>); 0 draws the owner's cosmetic.</summary>
+        public ushort PortalVariation { get; init; }
+
+        /// <summary>Selected AtlasPrimordialBossOptions value (0 none, 1 Maven, 2 Eater of Worlds, 3 Searing Exarch).</summary>
+        public byte BossOption { get; init; }
+
+        /// <summary>Pantheon soul bound to this map run when opened with a Divine Vessel.</summary>
+        public PantheonCatalog.Soul? PantheonSoul { get; init; }
+
+        /// <summary>Module metadata forwarded from the map device opening.</summary>
+        public IReadOnlyDictionary<string, string>? ContentData { get; init; }
     }
 
     /// <summary>The map a transfer's ticket opens its instance with (<see cref="PendingTransfer.Map"/>), until that
@@ -256,7 +472,19 @@ public sealed class MapDevice
 
     /// <summary>Opens a map for the character with a portal at every place, replacing the one open before.</summary>
     public static OpenMap Activate(string character, MapArea area, MapMods? mods = null, int itemRow = 0, Origin? returnTo = null,
-        Origin? entrance = null)
+        Origin? entrance = null, byte bossOption = 0, PantheonCatalog.Soul? pantheonSoul = null) =>
+        Activate(character, area, mods, itemRow, returnTo, entrance, bossOption, pantheonSoul, PortalCount);
+
+    /// <summary>Opens a map with the requested number of portal places, up to the device's capacity.</summary>
+    public static OpenMap Activate(string character, MapArea area, MapMods? mods, int itemRow, Origin? returnTo,
+        Origin? entrance, byte bossOption, PantheonCatalog.Soul? pantheonSoul, int portalCount,
+        IReadOnlyDictionary<string, string>? contentData = null) =>
+        Activate(character, area, mods, itemRow, returnTo, entrance, bossOption, pantheonSoul, portalCount, 0, contentData);
+
+    /// <summary>As above, with the portal variation the run's portals are drawn with (0: the owner's cosmetic).</summary>
+    public static OpenMap Activate(string character, MapArea area, MapMods? mods, int itemRow, Origin? returnTo,
+        Origin? entrance, byte bossOption, PantheonCatalog.Soul? pantheonSoul, int portalCount, ushort portalVariation,
+        IReadOnlyDictionary<string, string>? contentData = null)
     {
         lock (Open)
         {
@@ -264,14 +492,16 @@ public sealed class MapDevice
                 foreach (var other in Open.Where(p => (p.Value.Entrance ?? p.Value.ReturnTo) is { } at
                     && at.Area == origin.Area && at.Instance == origin.Instance).ToArray())
                     Open.TryRemove(other);
-            return Open[character] = new OpenMap(area, 0, [.. Enumerable.Range(0, PortalCount)], mods ?? MapMods.None, itemRow)
-                { Owner = character, ReturnTo = returnTo, Entrance = entrance };
+            return Open[character] = new OpenMap(area, 0, [.. Enumerable.Range(0, Math.Clamp(portalCount, 1, PortalCount))],
+                mods ?? MapMods.None, itemRow)
+                { Owner = character, ReturnTo = returnTo, Entrance = entrance, BossOption = bossOption, PantheonSoul = pantheonSoul,
+                    PortalVariation = portalVariation, ContentData = contentData };
         }
     }
 
     // Keep the original callable signature for compiled consumers.
     public static OpenMap Activate(string character, MapArea area, MapMods? mods, int itemRow, Origin? returnTo) =>
-        Activate(character, area, mods, itemRow, returnTo, null);
+        Activate(character, area, mods, itemRow, returnTo, null, 0, null);
 
     /// <summary>The run whose portals belong to this exact device instance.</summary>
     public static OpenMap? AtEntrance(ushort area, ulong instance) => instance == 0 ? null
@@ -302,7 +532,7 @@ public sealed class MapDevice
     static readonly System.Runtime.CompilerServices.ConditionalWeakTable<InstanceState, InstanceMap> InstanceMaps = new();
 
     /// <summary>The entered instance's rules and return route survive spending the last portal or replacing the device's run.</summary>
-    public static OpenMap? ForInstance(ClientState conn) => ForInstance(conn.Layout.Hash, conn.InstanceNumber, conn.Instance);
+    public static OpenMap? ForInstance(Player player) => ForInstance(player.Layout.Hash, player.InstanceNumber, player.Instance);
 
     public static OpenMap? ForInstance(ushort area, ulong number, InstanceState? state)
     {
@@ -385,5 +615,14 @@ public sealed class MapDevice
     {
         double angle = Math.PI / 2 + 2 * Math.PI * index / Math.Max(count, 1);
         return (deviceX + (int)Math.Round(radius * Math.Cos(angle)), deviceY + (int)Math.Round(radius * Math.Sin(angle)));
+    }
+
+    /// <summary>Radial facing angle (in radians, matching PoE Positioned's atan2(dx, -dy) convention) for a portal
+    /// on the ring around the map device, so each of the 6 portals faces radially instead of all 6 sharing 0°.</summary>
+    public static float PortalRotation(int deviceX, int deviceY, int portalX, int portalY, int index, int count = PortalCount)
+    {
+        int dx = portalX - deviceX, dy = portalY - deviceY;
+        if (dx == 0 && dy == 0) return 2f * MathF.PI * index / Math.Max(count, 1);
+        return MathF.Atan2(dx, -dy);
     }
 }

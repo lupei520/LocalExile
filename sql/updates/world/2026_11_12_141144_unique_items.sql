@@ -1,4 +1,4 @@
--- Uniques from Path of Building's export that the catalogue did not have (F:/LocalExile-RE-Database/scripts/re/unique_items.py).
+-- Uniques from Path of Building's export that the catalogue did not have (scripts/re/unique_items.py).
 INSERT INTO unique_items (name, base_type, item_level, corrupted, own_implicits, mirrored, influences, fractured) VALUES
 ('Arohongui''s Tending', 'Metadata/Items/Amulets/Amulet2', 86, 0, 0, 0, 0, 0),
 ('Bulwark Legion', 'Metadata/Items/Jewels/JewelInt', 86, 0, 0, 0, 0, 0),

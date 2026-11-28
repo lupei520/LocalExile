@@ -1,21 +1,107 @@
+using System.Collections.Immutable;
 using System.Text.Json;
 using GameServer.Core.Protocol.Instance;
 using GameServer.Core;
 
 /// <summary>
-/// Mods.dat (the Mods client table, loaded on first use): what the server needs to put mods on items
+/// Mods.dat (the Mods client table, read when the catalog is made): what the server needs to put mods on items
 /// (Agents/docs/protocol/13-items.md §2a). The client identifies a mod by its HASH16 and counts its stats itself
 /// (StatsKey1..8 up to the first empty one), so every <see cref="ItemMod"/> is built here with exactly that many values.
 /// </summary>
-public sealed class ModCatalog(string folder = "data", bool hardMode = false, ModRangeProvider? ranges = null)
+public sealed class ModCatalog
 {
-    public ModRangeProvider Ranges { get; } = ranges ?? ModRangeProvider.Default;
+    readonly string folder;
+    readonly bool hardMode;
+    readonly ModRangeProvider? ranges;
+    readonly Lock _snapshotLock = new();
+
+    public ModCatalog(string folder = "data", bool hardMode = false, ModRangeProvider? ranges = null)
+    {
+        this.folder = folder;
+        this.hardMode = hardMode;
+        this.ranges = ranges;
+        Ranges = ranges ?? ModRangeProvider.Default;
+        var (rows, byHash, byId) = Load(folder, hardMode, Ranges);
+        var byRow = new Dictionary<int, Mod>(rows.Count);
+        foreach (var m in rows) byRow[m.Row] = m;
+        _stockSnapshot = new ModSnapshot(rows, byRow, byHash, byId, 0, 0);
+        _snapshot = _stockSnapshot;
+    }
+
+    public ModRangeProvider Ranges { get; }
+
+    sealed record RegisteredOverlay(long Id, string Owner, Mod Mod);
+    sealed record ModSnapshot(List<Mod> Rows, Dictionary<int, Mod> ByRow, Dictionary<ushort, Mod> ByHash,
+        Dictionary<string, Mod> ById, long LocalRevision, long SharedRevision);
+
+    static ImmutableArray<RegisteredOverlay> _sharedOverlays = [];
+    static long _sharedNextId;
+    static long _sharedRevision;
+
+    ImmutableArray<RegisteredOverlay> _localOverlays = [];
+    long _localNextId;
+    long _localRevision;
+    readonly ModSnapshot _stockSnapshot;
+    ModSnapshot _snapshot;
+
+    /// <summary>Advances whenever shared runtime mod overlays change.</summary>
+    public static long OverlayRevision => Volatile.Read(ref _sharedRevision);
+
+    /// <summary>Advances whenever this catalog's instance or shared runtime mod overlays change.</summary>
+    public long Revision => Volatile.Read(ref _localRevision) + Volatile.Read(ref _sharedRevision);
+
+    /// <summary>Registers a runtime mod overlay visible to every <see cref="ModCatalog"/> instance, owned by <paramref name="owner"/>
+    /// and automatically removed when that owner unloads.</summary>
+    public static IDisposable RegisterOverlay(string owner, Mod mod)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(owner);
+        ValidateOverlay(mod);
+        long id = Interlocked.Increment(ref _sharedNextId);
+        ImmutableInterlocked.Update(ref _sharedOverlays, list => list.Add(new(id, owner, mod)));
+        Interlocked.Increment(ref _sharedRevision);
+        return GameEventOwners.Own(owner, new Undo(() =>
+        {
+            if (ImmutableInterlocked.Update(ref _sharedOverlays, list => list.RemoveAll(e => e.Id == id)))
+                Interlocked.Increment(ref _sharedRevision);
+        }));
+    }
+
+    /// <summary>Registers a runtime mod overlay on this <see cref="ModCatalog"/> instance, owned by <paramref name="owner"/>
+    /// and automatically removed when that owner unloads.</summary>
+    public IDisposable Register(string owner, Mod mod)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(owner);
+        ValidateOverlay(mod);
+        long id = Interlocked.Increment(ref _localNextId);
+        ImmutableInterlocked.Update(ref _localOverlays, list => list.Add(new(id, owner, mod)));
+        Interlocked.Increment(ref _localRevision);
+        return GameEventOwners.Own(owner, new Undo(() =>
+        {
+            if (ImmutableInterlocked.Update(ref _localOverlays, list => list.RemoveAll(e => e.Id == id)))
+                Interlocked.Increment(ref _localRevision);
+        }));
+    }
+
+    static void ValidateOverlay(Mod mod)
+    {
+        ArgumentNullException.ThrowIfNull(mod);
+        if (string.IsNullOrWhiteSpace(mod.Id))
+            throw new ArgumentException("Mod.Id must be non-empty.", nameof(mod));
+    }
+
+    sealed class Undo(Action undo) : IDisposable
+    {
+        Action? _undo = undo;
+        public void Dispose() => Interlocked.Exchange(ref _undo, null)?.Invoke();
+    }
 
     /// <summary>A stat of a mod: its Stats.dat Id, the Stat{n}Min / Stat{n}Max roll range, and Stats.dat IsLocal (the
     /// stat changes the item it is on, not the character).</summary>
-    public sealed record ModStat(string Id, int Min, int Max, bool Local = false)
+    public sealed record ModStat(uint Id, int Min, int Max, bool Local = false)
     {
         public bool Scalable { get; init; } = true;
+        /// <summary>The stat's Stats.dat Id (for text and logs).</summary>
+        public string Name => Program.Stats.Name(Id);
     }
 
     /// <summary>A Mods.dat row. GenerationType 1 prefix, 2 suffix, 3 unique / base implicit, 10 enchantment …;
@@ -26,6 +112,7 @@ public sealed class ModCatalog(string folder = "data", bool hardMode = false, Mo
         IReadOnlyList<ModStat> Stats)
     {
         public ModRangeProvider? Ranges { get; init; }
+        public int MaxLevel { get; init; } = 100;
         public IReadOnlyList<int> Families { get; init; } = [];
         public IReadOnlyList<(string Tag, int Weight)> SpawnWeights { get; init; } = [];
         public IReadOnlyList<(string Tag, int Weight)> GenerationWeights { get; init; } = [];
@@ -95,24 +182,115 @@ public sealed class ModCatalog(string folder = "data", bool hardMode = false, Mo
         public override string ToString() => $"{Id} (row {Row})";
     }
 
-    private readonly Lazy<(List<Mod> Rows, Dictionary<ushort, Mod> ByHash, Dictionary<string, Mod> ById)> _mods =
-        new(() => Load(folder, hardMode, ranges ?? ModRangeProvider.Default));
+    ModSnapshot CurrentSnapshot()
+    {
+        long localRev = Volatile.Read(ref _localRevision);
+        long sharedRev = Volatile.Read(ref _sharedRevision);
+        var current = Volatile.Read(ref _snapshot);
+        if (current.LocalRevision == localRev && current.SharedRevision == sharedRev)
+            return current;
+        lock (_snapshotLock)
+        {
+            localRev = Volatile.Read(ref _localRevision);
+            sharedRev = Volatile.Read(ref _sharedRevision);
+            current = _snapshot;
+            if (current.LocalRevision == localRev && current.SharedRevision == sharedRev)
+                return current;
+            var shared = _sharedOverlays;
+            var local = _localOverlays;
+            if (shared.IsEmpty && local.IsEmpty)
+            {
+                var stock = _stockSnapshot with { LocalRevision = localRev, SharedRevision = sharedRev };
+                Volatile.Write(ref _snapshot, stock);
+                return stock;
+            }
+            var rows = new List<Mod>(_stockSnapshot.Rows.Count + shared.Length + local.Length);
+            rows.AddRange(_stockSnapshot.Rows);
+            var byRow = new Dictionary<int, Mod>(_stockSnapshot.ByRow);
+            var byHash = new Dictionary<ushort, Mod>(_stockSnapshot.ByHash);
+            var byId = new Dictionary<string, Mod>(_stockSnapshot.ById, StringComparer.OrdinalIgnoreCase);
+            var rowIndexInList = new Dictionary<int, int>(rows.Count);
+            for (int i = 0; i < rows.Count; i++) rowIndexInList[rows[i].Row] = i;
+            int nextSyntheticRow = _stockSnapshot.Rows.Count;
 
-    public bool Loaded => _mods.Value.Rows.Count > 0;
+            void Apply(ImmutableArray<RegisteredOverlay> overlays)
+            {
+                for (int i = 0; i < overlays.Length; i++)
+                {
+                    var raw = overlays[i].Mod;
+                    int assignedRow = raw.Row;
+                    if (assignedRow < 0)
+                    {
+                        if (byId.TryGetValue(raw.Id, out var existing)) assignedRow = existing.Row;
+                        else
+                        {
+                            while (byRow.ContainsKey(nextSyntheticRow)) nextSyntheticRow++;
+                            assignedRow = nextSyntheticRow++;
+                        }
+                    }
+                    var mod = raw with { Row = assignedRow, Ranges = raw.Ranges ?? Ranges };
+                    if (byRow.TryGetValue(mod.Row, out var replacedByRow))
+                    {
+                        if (byHash.TryGetValue(replacedByRow.Hash, out var curHash) && ReferenceEquals(curHash, replacedByRow))
+                            byHash.Remove(replacedByRow.Hash);
+                        if (byId.TryGetValue(replacedByRow.Id, out var curId) && ReferenceEquals(curId, replacedByRow))
+                            byId.Remove(replacedByRow.Id);
+                    }
+                    if (byId.TryGetValue(mod.Id, out var replacedById) && replacedById.Row != mod.Row)
+                    {
+                        if (byHash.TryGetValue(replacedById.Hash, out var curHash) && ReferenceEquals(curHash, replacedById))
+                            byHash.Remove(replacedById.Hash);
+                        byRow.Remove(replacedById.Row);
+                        if (rowIndexInList.Remove(replacedById.Row, out int oldPos))
+                        {
+                            int lastIdx = rows.Count - 1;
+                            if (oldPos < lastIdx)
+                            {
+                                var moved = rows[lastIdx];
+                                rows[oldPos] = moved;
+                                rowIndexInList[moved.Row] = oldPos;
+                            }
+                            rows.RemoveAt(lastIdx);
+                        }
+                    }
+                    if (rowIndexInList.TryGetValue(mod.Row, out int pos))
+                        rows[pos] = mod;
+                    else
+                    {
+                        rowIndexInList[mod.Row] = rows.Count;
+                        rows.Add(mod);
+                    }
+                    byRow[mod.Row] = mod;
+                    byHash[mod.Hash] = mod;
+                    byId[mod.Id] = mod;
+                }
+            }
 
-    public Mod? Row(int row) => row >= 0 && row < _mods.Value.Rows.Count ? _mods.Value.Rows[row] : null;
+            Apply(shared);
+            Apply(local);
+            var built = new ModSnapshot(rows, byRow, byHash, byId, localRev, sharedRev);
+            Volatile.Write(ref _snapshot, built);
+            return built;
+        }
+    }
 
-    public Mod? ByHash(ushort hash) => _mods.Value.ByHash.GetValueOrDefault(hash);
+    public bool Loaded => CurrentSnapshot().Rows.Count > 0;
 
-    public Mod? ById(string id) => _mods.Value.ById.GetValueOrDefault(id);
+    public Mod? Row(int row) => CurrentSnapshot().ByRow.GetValueOrDefault(row);
 
-    public IReadOnlyList<Mod> All => _mods.Value.Rows;
+    public Mod? ByHash(ushort hash) => CurrentSnapshot().ByHash.GetValueOrDefault(hash);
+
+    public Mod? ById(string id) => CurrentSnapshot().ById.GetValueOrDefault(id);
+
+    public IReadOnlyList<Mod> All => CurrentSnapshot().Rows;
 
     /// <summary>A mod by row number, exact Id (any case), then the first Id that contains the text.</summary>
     public Mod? Find(string query)
     {
         if (int.TryParse(query, out int row)) return Row(row);
-        return ById(query) ?? _mods.Value.Rows.FirstOrDefault(m => m.Id.Contains(query, StringComparison.OrdinalIgnoreCase));
+        var snap = CurrentSnapshot();
+        return snap.ById.GetValueOrDefault(query)
+            ?? snap.Rows.FirstOrDefault(m => m.Id.Contains(query, StringComparison.OrdinalIgnoreCase));
     }
 
     /// <summary>"SpellDamageOnWeaponImplicitWand1 implicit: spell_damage_+% 10" for logs and /item_mods.</summary>
@@ -146,7 +324,8 @@ public sealed class ModCatalog(string folder = "data", bool hardMode = false, Mo
             {
                 if (r.IntOrNull($"StatsKey{i}") is not int k) break;
                 int key = k;
-                var (statId, local, scalable) = key >= 0 && key < stats.Count ? stats[key] : ($"#{key}", false, true);
+                var (_, local, scalable) = key >= 0 && key < stats.Count ? stats[key] : ("", false, true);
+                uint statId = key >= 0 && key < stats.Count ? (uint)key + 1 : Stat.Of($"#{key}");
                 // Explicit zero is meaningful (for example disabled boss rarity bonuses); it must not fall back.
                 modStats.Add(new(statId, r.Int($"Stat{i}Min{suffix}"), r.Int($"Stat{i}Max{suffix}"), local)
                 { Scalable = scalable });
@@ -156,6 +335,7 @@ public sealed class ModCatalog(string folder = "data", bool hardMode = false, Mo
                 r.Int("Level"), modStats)
             {
                 Ranges = ranges,
+                MaxLevel = r.IntOrNull("MaxLevel") is int max && max > 0 ? max : 100,
                 Families = [.. r.Ints("Families")],
                 SpawnWeights = Weights(r, "SpawnWeight_TagsKeys", "SpawnWeight_Values"),
                 GenerationWeights = Weights(r, "GenerationWeight_TagsKeys", "GenerationWeight_Values"),

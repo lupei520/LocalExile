@@ -14,6 +14,12 @@ using LeagueCategory = GameServer.Core.World.LeagueCategory;
 /// files extracted to data/game-files.zip (<see cref="GamePack"/>); Game_SERVER_LEVELS=0 turns it off.</summary>
 public static class ServerLevels
 {
+    /// <summary>Fills this type's game data at startup (the world loader, before the Gateway listens).</summary>
+    public static void LoadGameData()
+    {
+        Levels = LoadLevels();
+    }
+
     public const string UnsupportedMessage = "This map is generated on client-side and is not supported yet by the Server.";
 
     /// <summary>A generated layout: Width × Height cells, one walk value (0 … 5, walkable from 2) and one ground height
@@ -37,6 +43,14 @@ public static class ServerLevels
         /// <summary>The lore interactables its tiles place (<c>Metadata/NPC/Info/</c>: Weathered Carvings, Arteri's
         /// Letter, Library books, Stained Glass Windows, Kaom's Carvings, Victario's Graffiti).</summary>
         public IReadOnlyList<PlacedTileObject> TileLoreObjects { get; init; } = [];
+        /// <summary>Ordinary interactive dungeon doors and smashables placed by tiles (.tmd), verified against object_types.</summary>
+        public IReadOnlyList<PlacedTileObject> TileDoors { get; init; } = [];
+        /// <summary>Ordinary non-quest, non-strongbox chests placed by tiles (.tmd).</summary>
+        public IReadOnlyList<PlacedTileObject> TileChests { get; init; } = [];
+        /// <summary>Tile-placed boss spawners (e.g. Marketplace Marceus statue spawner).</summary>
+        public IReadOnlyList<PlacedTileObject> TileBossSpawners { get; init; } = [];
+        /// <summary>Compact read-only ground type name grid derived from the generated tile corners (for biome pack filtering).</summary>
+        public TileGrounds? Grounds { get; init; }
         /// <summary>The server objects of the placed rooms and the objects their point lists name (AreaObjects.RoomObjects):
         /// the quest engine's places for room objects data/room-points.json does not keep (QuestObjectTypes.AreaPlacements).</summary>
         public IReadOnlyList<PlacedTileObject> RoomObjects { get; init; } = [];
@@ -47,6 +61,9 @@ public static class ServerLevels
         public long Milliseconds { get; init; }
         /// <summary>The generator's subgraph records with their placed rooms (each room's graph node descriptions).</summary>
         public IReadOnlyList<DoodadRecord> Records { get; init; } = [];
+        /// <summary>The path of the <c>.tdt</c> tile covering a cell, or null outside the grid: what a rule that names a
+        /// piece of the terrain (a ship, a bridge) asks to know where it may put things.</summary>
+        public Func<int, int, string?>? TileAt { get; init; }
         /// <summary>The cell rectangles (x0, y0, x1, y1; end exclusive) of the records an ExtraTerrainFeatures row added
         /// as a sub-area (<see cref="DoodadRecord.FeatureWorldArea"/>, the Sacred Grove beside a map).</summary>
         public IReadOnlyList<(int X0, int Y0, int X1, int Y1)> FeatureAreas { get; init; } = [];
@@ -58,6 +75,9 @@ public static class ServerLevels
         /// <summary>Where the player arrives when a terrain plugin marks a start room (<see cref="AreaObjects.Start"/>);
         /// null for every other area.</summary>
         public (int X, int Y, float Angle)? Start { get; init; }
+        /// <summary>The first non-feature room's <c>default</c> point (<see cref="AreaObjects.Entrance"/>): the arrival after
+        /// <see cref="Start"/> and the room fit.</summary>
+        public (int X, int Y, float Angle)? Entrance { get; init; }
     }
 
     static readonly bool Enabled = Environment.GetEnvironmentVariable("Game_SERVER_LEVELS") != "0";
@@ -190,6 +210,35 @@ public static class ServerLevels
     /// level of 0).</summary>
     static int LevelOf(string areaId, uint seed, int areaLevel) =>
         areaLevel > 0 ? areaLevel : PlayedLevels.TryGetValue((areaId, seed), out int played) ? played : AreaLevel(areaId);
+
+    /// <summary>The level this instance is really played at — the one a map device set for it, else the area's own
+    /// WorldAreas level. It is the level the layout was generated at, so the area's first message can carry it.</summary>
+    public static int PlayedLevel(string areaId, uint seed) => LevelOf(areaId, seed, 0);
+
+    /// <summary>Whether this area's level comes from the item that opens it rather than from the act's own
+    /// progression: <c>WorldAreas.IsMapArea</c>, the client's own flag. It decides whether the area's first message
+    /// carries a level.</summary>
+    public static bool IsMapArea(string areaId)
+    {
+        lock (MapAreasGate) { _mapAreas ??= LoadMapAreas(); return _mapAreas.Contains(areaId); }
+    }
+
+    static readonly Lock MapAreasGate = new();
+    static HashSet<string>? _mapAreas;
+
+    // The WorldAreas rows flagged IsMapArea, read once; a missing or unreadable table means no area carries a level.
+    static HashSet<string> LoadMapAreas()
+    {
+        var areas = new HashSet<string>(StringComparer.Ordinal);
+        try
+        {
+            if (ClientTables.Has("WorldAreas"))
+                foreach (var row in ClientTables.Table("WorldAreas"))
+                    if ((row.IntOrNull("IsMapArea") ?? 0) != 0 && row.Text("Id") is { Length: > 0 } id) areas.Add(id);
+        }
+        catch (Exception ex) when (ex is FileNotFoundException or InvalidOperationException or KeyNotFoundException) { }
+        return areas;
+    }
 
     /// <summary>Whether the Gateway generates this area itself (<see cref="Supported"/>).</summary>
     public static bool IsSupported(string areaId) => Enabled && Supported.Contains(areaId);
@@ -392,7 +441,8 @@ public static class ServerLevels
         try
         {
             var files = Files();
-            var area = AreaInfo.Load(Read, areaId, areaLevel);
+            // The listed plugins are named as their states were composed (InstanceEvents.ComposeTerrainPluginStates).
+            var area = AreaInfo.Load(Read, areaId, areaLevel) with { PluginName = AreaTerrainPlugins.NameOf };
             if (PlayedStats.TryGetValue((areaId, seed), out var played) && played.Count > 0)
                 area = area with { Stats = played.ToDictionary(s => (int)s.Key, s => s.Value) };
             int category = CategoryOf(areaId, seed);
@@ -419,11 +469,17 @@ public static class ServerLevels
                 AreaObjects.QuestObjects(files, result), walk.Projectile)
             {
                 TileHash = result.Grid.Hash(), Milliseconds = clock.ElapsedMilliseconds, Records = result.Records,
-                Exits = exits.Exits, Entrances = exits.Entrances, Start = start,
+                // One tile slot is 23 x 23 cells (the client's tile map, TileGrid).
+                TileAt = TileLookup(result.Grid),
+                Exits = exits.Exits, Entrances = exits.Entrances, Start = start, Entrance = AreaObjects.Entrance(result),
                 TileQuestObjects = AreaObjects.TileObjects(files, result, QuestObjectTypes.IsTileQuestObject),
                 TileLabyrinthObjects = AreaObjects.TileObjects(files, result, t => t.StartsWith("Metadata/Terrain/Labyrinth/", StringComparison.Ordinal)
                     || t.StartsWith(LabyrinthTrials.StatueFolder, StringComparison.Ordinal)),
                 TileLoreObjects = AreaObjects.TileObjects(files, result, t => t.StartsWith("Metadata/NPC/Info/", StringComparison.OrdinalIgnoreCase)),
+                TileDoors = AreaObjects.TileObjects(files, result, IsOrdinaryDoorType),
+                TileChests = AreaObjects.TileObjects(files, result, IsOrdinaryChestType),
+                TileBossSpawners = AreaObjects.TileObjects(files, result, AreaPopulation.BossSpawners.ContainsKey),
+                Grounds = AreaObjects.Grounds(files, result),
                 RoomObjects = AreaObjects.RoomObjects(result, points: true, links: roomLinks),
                 RoomLinks = roomLinks,
                 PackRooms = AreaPopulation.PackRooms(result.Records),
@@ -437,6 +493,53 @@ public static class ServerLevels
             return null;
         }
     }
+
+    /// <summary>A compact cell-to-tile-path lookup copied out of <paramref name="grid"/> so a cached level does not
+    /// retain the generator's grid or corners.</summary>
+    public static Func<int, int, string?> TileLookup(TileGrid grid)
+    {
+        int w = grid.Width, h = grid.Height;
+        var paths = new string?[w * h];
+        for (int y = 0; y < h; y++)
+            for (int x = 0; x < w; x++)
+                paths[y * w + x] = grid[x, y]?.Tile.Path;
+        return (cx, cy) =>
+        {
+            if (cx < 0 || cy < 0) return null;
+            int tx = cx / 23, ty = cy / 23;
+            return tx < w && ty < h ? paths[ty * w + tx] : null;
+        };
+    }
+
+    // Verified interactive ordinary door / smashable types present in client.db object_types with supported components.
+    static readonly HashSet<string> OrdinaryDoorTypes = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "Metadata/MiscellaneousObjects/Door",
+        "Metadata/MiscellaneousObjects/Door_grate_temp",
+        "Metadata/MiscellaneousObjects/Lights/IncaDoorLight",
+        "Metadata/MiscellaneousObjects/Lights/ScepterDoorLight",
+        "Metadata/MiscellaneousObjects/Smashable",
+        "Metadata/MiscellaneousObjects/SmashableNoHighlight",
+        "Metadata/Terrain/Act8/Area3/Objects/GoldenDoor",
+        "Metadata/QuestObjects/BanditDoor",
+    };
+
+    static readonly HashSet<string> SpecialCampaignChestTypes = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "Metadata/Chests/StrongBoxes/ChemistGrainGate",
+        "Metadata/Chests/GrainGate/GrainGateChemistStrongbox",
+        "Metadata/Chests/QuestChests/ProminadeGardenChest",
+    };
+
+    public static bool IsOrdinaryDoorType(string type) => OrdinaryDoorTypes.Contains(type);
+
+    public static bool IsOrdinaryChestType(string type) =>
+        SpecialCampaignChestTypes.Contains(type)
+        || (type.StartsWith("Metadata/Chests/", StringComparison.OrdinalIgnoreCase)
+            && !type.Contains("/QuestChests/", StringComparison.OrdinalIgnoreCase)
+            && !type.Contains("/StrongBoxes/", StringComparison.OrdinalIgnoreCase)
+            && !type.Contains("/Labyrinth/", StringComparison.OrdinalIgnoreCase)
+            && !type.Contains("/League", StringComparison.OrdinalIgnoreCase));
 
     static bool WithinReach(byte[] cells, int w, int h, int x, int y, int r)
     {
@@ -452,9 +555,33 @@ public static class ServerLevels
     // Opened on the first generation and kept.
     static TerrainCache Files() => _files ??= new TerrainCache(Read);
 
+    static readonly System.Collections.Concurrent.ConcurrentDictionary<string, DoodadHull?> ModelHulls = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>The cells a model's Hull (its .ao, or the .ao it extends) closes to the player where the object stands, as
+    /// the client stamps it (a static object's at its creation, a TriggerableBlockage's when it blocks): the stamped cells
+    /// and the ring a stamp gives a value under the player's 2 (<see cref="Walkability.ClosedTo"/>); empty when the model
+    /// has none.</summary>
+    public static HashSet<(int X, int Y)> ModelWalkCells(string model, int x, int y, float angle, float scale = 1, bool mirrored = false) =>
+        ModelHulls.GetOrAdd(model, m => DoodadHull.Load(Files().Text, m)) is { IsEmpty: false } hull
+            ? Walkability.ClosedTo(Walkability.WalkCells(hull, new PlacedDoodad(model, x, y, angle, scale, mirrored))) : [];
+
+    /// <summary>Whether the model carries a non-empty Hull in its .ao (so walk-only vs projectile-blocking doors can be
+    /// distinguished from models that fall back to rectangular door hulls).</summary>
+    public static bool HasModelHull(string model) =>
+        !string.IsNullOrEmpty(model) && ModelHulls.GetOrAdd(model, m => DoodadHull.Load(Files().Text, m)) is { IsEmpty: false };
+
+    /// <summary>The cells a model's Hull closes on the client's projectile/sight layer (layer 1, <c>proj_tri</c> /
+    /// <c>proj_circle</c> only, matching <c>0x141d8ad70</c>). Walk-only grate doors return an empty set so blink/dash
+    /// travel skills can cross them while walking stays blocked.</summary>
+    public static HashSet<(int X, int Y)> ModelSightCells(string model, int x, int y, float angle, float scale = 1, bool mirrored = false) =>
+        ModelHulls.GetOrAdd(model, m => DoodadHull.Load(Files().Text, m)) is { IsEmpty: false } hull
+            ? Walkability.SightCells(hull, new PlacedDoodad(model, x, y, angle, scale, mirrored)) : [];
+
     static byte[]? Read(string path) => GamePack.Default.TryRead(path);
 
-    static readonly Lazy<Dictionary<string, int>> Levels = new(() =>
+    static Dictionary<string, int> Levels = default!;
+
+    static Dictionary<string, int> LoadLevels()
     {
         var levels = new Dictionary<string, int>(StringComparer.Ordinal);
         try
@@ -464,8 +591,8 @@ public static class ServerLevels
         }
         catch (Exception ex) when (ex is FileNotFoundException or InvalidOperationException or KeyNotFoundException) { }
         return levels;
-    });
+    }
 
     // The WorldAreas row's area level (the generator's AreaInfo reads level-dependent rows); 1 without the table.
-    public static int AreaLevel(string areaId) => Math.Max(1, Levels.Value.GetValueOrDefault(areaId, 1));
+    public static int AreaLevel(string areaId) => Math.Max(1, Levels.GetValueOrDefault(areaId, 1));
 }

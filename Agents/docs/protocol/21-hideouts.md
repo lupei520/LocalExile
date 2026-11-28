@@ -136,24 +136,27 @@ with `AtlasMapCompletedFrame` by `0x14079a890`) when it is in +0xd070, and that 
 (live 2026-11-01: Chateau completed lit Springs and Arachnid Nest). Two messages fill them; the dispatcher's r13 is the
 instance + 8, so its +0xd068 is +0xd070:
 
-- **S→C 0x1a3** (case 0x7f `0x142157401`, read `0x1421b02e0`), the whole state: u8 → +0xc400, u8 → +0xc401, u8 → +0xd0f0
-  (unknown, 0), u8 sections, u8 n × (u16, u16) (→ +0xd0a8, unknown; 0), then by section bit: 0x1 22 bytes → +0xd030,
-  0x2 22 bytes → +0xd070 (`0x14215ca00`: bit r of byte r / 8 is AtlasNode row r; rows from 170 are ignored, the
-  RandomContent nodes), 0x4 a WorldAreas list → +0xcff0, 0x8 and 0x10 further lists (see the schema). A section that is
-  sent replaces its set.
+- **S→C 0x1a3** (case 0x7f `0x142157401`, read `0x1421b02e0`), the whole state: u8 → +0xc408 (Tangle / Eater of Worlds
+  28-map tracker count, read by `0x1407b9ee0`), u8 → +0xc409 (Cleansing Fire / Searing Exarch 28-map tracker count),
+  u8 → +0xd0f8 (Voidstone T16 quadrant mask), u8 sections, u8 count and pairs of big-endian WorldAreas HASH16 values
+  (scrying connections), then by section bit: 0x1 22 bytes → +0xd030 (revealed/completed), 0x2 22 bytes → +0xd070
+  (`0x14215ca00`: bit r of byte r / 8 is AtlasNode row r; rows from 170 are ignored, where Anomalies 166–181 use LQFs),
+  0x4 Maven witnessed (`0x141fab1b0` → `0x14215c880`: u8 count, count × **u16 LE** `WorldAreas.HASH16` → +0xcff0),
+  0x8 Memory Lines (`0x1421b03af` → +0xd0c8: u8 count, count × {u32 BE lineId, u16 BE startAtlasNodeHash16, u16 BE
+  memoryLineTypeHash16, u8 stepIndex, u8 totalSteps}), 0x10 Astrolabe Shaped Regions (`0x1421c1b60` → `0x1424e58e0` →
+  +0xd0e0: u8 regionCount, region × {u8 quadrant, u8 missionTypeRow, u8 nodeCount, node × {u16 BE atlasNodeHash16, u8
+  modCount, mod × {u16 BE modHash16, CompactInt[]}}}). A section that is sent replaces its set.
 - **S→C 0x1a4** (case 0x80 `0x1421576ac`, read `0x141f9cf90`), one node: u16 BE AtlasNode HASH16 (looked up in the
-  AtlasNode table's HASH16 index), u8 → +0xc400, u8 → +0xc401, u8 flags. The node is added to +0xd030, with bit 0x2 also
-  to +0xd070, with bit 0x4 its area to +0xcff0.
+  AtlasNode table's HASH16 index), u8 → +0xc408 (Tangle count), u8 → +0xc409 (Cleansing Fire count), u8 flags.
+  The node is added to +0xd030, with bit 0x2 also to +0xd070 (bonus completed), with bit 0x4 its area to +0xcff0 (Maven
+  witnessed).
 
-The Atlas module (`AtlasProgress.cs`) saves the completed AtlasNode Ids per character (module data `completed`). Area
-entry sends one filled 0x1a3 with the 0x3d presets, before 0x21, so the HUD is not up and does not announce them
-(live 2026-11-01: a filled 0x1a3 or a 0x1a4 after 0x21 listed every saved map as completed). A kill, in an AtlasNode's
-Area1/Area2, of its WorldAreas `Bosses_MonsterVarietiesKeys` or of any unique monster sends 0x1a4 with flags 0x02 and
-one chat line, only the first time.
-`/atlas_complete <one map>` sends 0x1a4 like a first completion; `/atlas_complete all` only saves (a filled 0x1a3 after
-0x21 announced every map); `/atlas_reset` sends an empty 0x1a3. Method: [re/013](../re/013-atlas-progress.md). Not yet:
-the meaning of +0xc400/+0xc401 and the 0x4/0x8/0x10 sections (bonus objectives, Voidstones and the like), and Atlas
-passive points from progress.
+The Atlas module (`AtlasProgress.cs`) saves completed, bonus-completed, Maven-witnessed, Memory Line, and Shaped Region
+state per character. Area entry sends one filled 0x1a3 with the 0x3d presets, before 0x21, so the HUD is not up and does
+not announce them (live 2026-11-01: a filled 0x1a3 or a 0x1a4 after 0x21 listed every saved map as completed). A kill,
+in an AtlasNode's Area1/Area2, of its WorldAreas `Bosses_MonsterVarietiesKeys` or of any unique monster sends 0x1a4
+(flags 0x02 bonus, 0x04 witnessed) and refreshes 0x1a3. `/atlas_complete <one map>` sends 0x1a4 like a first completion;
+`/atlas_complete all` only saves; `/atlas_reset` sends an empty 0x1a3. Method: [re/013](../re/013-atlas-progress.md).
 
 ## 5. The map device: slots, Activate, portals
 
@@ -194,13 +197,15 @@ through one handler (`ItemMoves.MoveToMapDevice`), which takes the direction fro
   run in the gateway log and the map had to be dragged in. Live 2026-11-15: the click now arrives as `00E4 00000295 …` and
   the map moves.
 
-**Activate** is **C→S 0x00d8** (5 bytes): u16 BE, u8. The window's button handler `0x140c284f0` (window mode 0xd)
-calls `0x14216ce30`, which writes a u16 from the target its slots name (+0x7b; 0 seen with a map in the slots) and a
-u8 (0 seen); the writer class is `0x1435ca958`, as C→S 0xc7. Mode 0x5e (another device) sends C→S 0x297 instead.
+**Activate** is **C→S 0x00d8** (5 bytes): u16 BE target, u8 primordial boss option (`AtlasPrimordialBossOptions`: 0 none,
+1 Maven, 2 Eater of Worlds, 3 Searing Exarch).
+The window's button handler `0x140c284f0` sends 0x00d8 in mode 0xd (`Map1`, row 13), **C→S 0x0297** (3 bytes: u8 boss
+option) in mode 0x5e (`MemoryLineMaps1`, row 94), and **C→S 0x0298** (3 bytes: u8 invitation slot 0..10) in mode 0x56
+(`MavenInvitations`, row 86).
 The server checks the slots itself (`MapDevice.Check`): only maps and map fragments, and exactly one map. Otherwise
 nothing is consumed and a chat line (S→C 0x17) gives the reason. Then the slots are emptied (0xbf), the map's area
-opens (Maps.dat `BaseItemTypesKey` → `Regular_WorldAreasKey`), and six portals appear on a ring of 16 cells around
-the device. Fragments are consumed with the map; `An Audience With The King` (`Metadata/Items/MapFragments/RitualBossFragment`)
+opens (Maps.dat `BaseItemTypesKey` → `Regular_WorldAreasKey`), and six portals appear around the device (where they
+stand: "Map device variants" below). Fragments are consumed with the map; `An Audience With The King` (`Metadata/Items/MapFragments/RitualBossFragment`)
 may also be used alone, opening the Crux of Nothingness.
 
 Generic 3.29 maps use the **MapKey** component (read `0x1424b5290`: u8 flags, then optional u32/u16/u8; zero is enough
@@ -284,6 +289,7 @@ render identically. `/portal_rotation <degrees>` (dev) still rebuilds the standi
 ship as whole portal objects (`Metadata/Effects/Microtransactions/Town_Portals/…Portal/…`, e.g. AtziriMirrorPortal:
 Positioned, BaseEvents, StateMachine, Animated, Portal, Transitionable, MinimapIcon, InteractionAction, ControlZone);
 the variation route above covers the ones that are effect rigs only.
+A map device recipe with a `MapDeviceRecipes.MicrotransactionPortalVariation` (a `MicrotransactionPortalVariations` row; 0x8f takes that row's Index, e.g. the Domain recipes' 86 is wire 87, the Legion portal) draws its run's portals with it (live check: that the client draws it) in every entry, whoever the owner is; other runs keep the owner's cosmetic.
 
 **The device's instance.** A hideout's instance is gone six minutes after its last player leaves
 (`InstanceRegistry.Lifetime`), and the device and the portals standing at it go with it. Coming back into a new
@@ -339,7 +345,7 @@ Maps. Beach's walk map is a `-Walkmaps` capture (2484 × 1656; spawn the deepest
 **Portal Scroll** (C→S 0x58, `UsePortalScroll`). Outside towns and hideouts one scroll is spent and the same portal object
 opens 3 cells beside the player, listed in 0x8f with device 0. There is one per player: a new scroll closes the old portal
 (0x8f with area 0, then 0x2bd) and moves it, the map's own portal back included. From a map area it leads to the hideout,
-anywhere else to the character's last town (`ClientState.ReturnPortalTo`), at its spawn. In a town or a hideout
+anywhere else to the character's last town (`Player.ReturnPortalTo`), at its spawn. In a town or a hideout
 nothing happens and nothing is spent. Live 2026-10-21: in a map and in the acts. Not yet: the portal's other end in the
 town (the way back), and the portal staying after the player leaves the area.
 
@@ -494,10 +500,55 @@ Entry uses the selected template's waypoint and fixed seed 1.
 `HideoutScene` recreates personal/guild stashes, crafting bench, map device, Nessa, Niko,
 Helena and Kirac on the destination floor. It retains decoration appearance, translates NPC
 positions relative to the new waypoint, and searches for nonoverlapping walkable footprints.
-The default template supplies missing functional furniture. Arbitrary decorative object placement/removal remains outside this implementation.
+The default template supplies missing functional furniture.
 Moving the installed furniture and NPCs is described below. Automated coverage checks
 selection bytes, persisted choice and placement; final client verification requires selecting
 a different template and reconnecting after restarting both Auth and Gateway.
+
+### Map device variants
+
+A map device variant (`…/MapDeviceVariants/…`, `Metadata/MapDevices/…`) placed from the panel replaces the hideout's
+device and is saved per account; Delete on it goes back to the template's. Most variants are clicked through a separate
+button object the server creates. `MapDevices.dat` pairs them: `MiscObject` is the button's MiscObjects row (its
+`EffectVirtualPath` the type, e.g. `Metadata/MiscellaneousObjects/ScaryMapDeviceSteel`, a `MapDeviceButton` with the
+bowl model), `__col4` the model socket it sits on, `__col5` its [x, y] offset from the device in cells, and
+`HideoutDoodan` the device's HideoutDoodads row. A doodad's rows are its variations in `Variation_AOFiles` order
+(`Hideout_Small`, CartographyDevice2.ao, has no button; `Hideout_Large` has one at [-24, 0]), unless the model names its
+row: `on_attachment_chain_complete` sets `game_object.map_device_type_variation` (the Hallowed Library's four
+variations are two large then two small models, rows Small then Large; generated to `hideout_device_variations`). A
+doodad with one row (Sun: 4 models, Bloodlord: 6) uses it for every variation. The button moves and turns
+with its device. Without the button the device has nothing to click, since its own model covers the spot (live
+2026-11-22, Eldritch Reaper steel). The server's collision for a device is one circle around its model's whole hull
+(`hideout_collision_radii`, also the variants'), stopped 4 cells short of the button or the nearest portal place
+(the Precursors' and the small Expedition device's stand at the centre) so both stay reachable. The
+Puzzle Cube (`…/MapDeviceVariants/PuzzleCubeMapDevice`, all three variants) is refused: its client script calls the
+native `InteractPuzzleCube` on hover and drag, which needs grabber objects
+(`Metadata/MapDevices/PuzzleCubeMapDevice/PuzzleCubeMapDeviceGrabber{,F,L,U}`) and the sub-cube state, and the client
+crashes without them (live 2026-11-22).
+
+Where a hideout device's portals stand is the device's own, turned with it. 27 device models set them in
+`BaseAnimationEvents { on_game_object_set }`: `game_object.portal_spawn_locations += MakeLocation(x, y)` six times, in
+grid cells from the device (Prison Hallway: two rows of three along the corridor), and optionally
+`portal_spawn_orientations` in degrees in the same order ("defaults to facing away from the map device", the file's own
+comment). Where the model sets none, the doodad's type .ot may, as `this.portal_spawn_locations` in
+`BaseEvents { on_construction_complete }`: Zodiac Dragon (all six at (0, -25), between the model and its button), Throne
+of the Ruler (Lumerius), Tor Gul, Aukuna's Agony (Djinn), World Eater and the Tree (24 places). A device that sets none
+stands its portals on a ring whose radius is `MapDevices.dat` `__col2` of the variation's row: 18 for the template's
+small model, 36 for its large one, up to 46 (16 without a row). Each is outside its model's hull. The generator writes
+the places to `hideout_portal_spawns`. A place on unwalkable ground moves to the nearest walkable cell.
+
+`MapDevices.dat` `__col10` set marks a device variation that opens **one portal at a time**: Atzoatl
+(VaalSerpentGod), Zodiac Dragon, Champion's Podium, Relic of the Precursors, Eternal Incarceration, Disease Vector,
+Archon of Rebirth, the small Expedition device, the first Divine Genesis variation and the Divine hideout's own device.
+Every one of them whose model sets portal places gives all six the same place, while the variations without the flag
+(the large Expedition device, the second Divine Genesis) spread theirs; Atzoatl's script turns the device to its next
+gem when a portal is consumed (`on_decrease_state_open_portals_count`). So the server stands one portal at the first
+place and the next one there after it is taken, `__col11` ms later (an assumption: Atzoatl 3500, Precursors 3300; at
+least `Game_MAP_PORTAL_GAP_MS`). Atzoatl is the one such device that sets no place in any file. Its mesh
+(VaalSnakeMapDevice/rig_5be54da3.smd, scale 2) is the tall disc behind x = -13, a round platform of radius about 16
+centred near (-21, 0) at the foot of its stairs, and a small round one at (-40, 0) under the blood bowl, the button. So
+its portal stands `__col2` (24) cells from the device towards its button, on the large platform (an assumption, like
+the ring).
 
 ### Moving installed furniture and NPCs
 
@@ -603,6 +654,37 @@ Real-client verification sent the locker interaction and observed the native han
 Heist window visible (flag 0x800 at +0x1e8) and its open marker set (+0x338), while the client remained in game.
 Tests cover placement across exported templates, editor restoration, native component order and the open message.
 
+### Heist planning, rogue state, PlanningNPCs, and alert HUD
+
+Rogue Harbour screens open via S→C `0x7b` kinds `0x34` (`HeistMission`), `0x35` (`HeistBlueprint`, arg1 = revealer row
+`0` Whakano / `1` Gianna / `2` Niles or `3` Adiyah planning, arg2 = `-1`), and `0x36` (`HeistNPCInventory`, arg1 =
+rogue row `0..8`). Player inventories: row `44` (`HeistContractMission`), rows `45..53` (`HeistNpcEquipment1..9`), row
+`55` (`HeistBlueprintMission`), and row `56` (`HeistStorage1`). Nine `Metadata/NPC/League/Heist/PlanningNPC` entities
+stand in `ops_1.arm` around the planning table with each rogue's `HeistNPCs.AOFile`. Their object type sets
+`BaseEvents.client_only` and `no_serialise`. The client creates them from the room. Rogue
+unlock league quest flags are `739..744` (`HeistNPCs.__col10`; `736` = `HeistVisitedHub`).
+
+Verified wire layouts in 3.29.3c/d `Client/Game.exe`:
+
+- **S→C `0x027c`** (case `0xd1`, reader `0x1421b4e20`, 150 B = 2 B id + 148 B body): `u8 hasRunnableContract` (`+0x00`),
+  `9 × 4 × u32 BE` rogue job XP (`+0x04..+0x93`), then trailing reveals in wire order `u8 whakano` (`+0x01`),
+  `u8 niles` (`+0x03`), `u8 gianna` (`+0x02`).
+- **S→C `0x023b`** (case `0xb2`, reader `0x141fa3f70`, 5 B): `u8 wingIndex`, `u8 roomTarget` (`0xff` wing, `0xfe`
+  escape route, else room index), `u8 revealerRow`.
+- **S→C `0x0164`** (case `0x6b`, reader `0x1421aeb30`, 7 B): `u32 BE value`, `u8 kind`. Kind `2` fires instance
+  `+0x4ff8` → PC HUD `+0xce8` (`0x140dcc7b0`) → `0x1404c38d0` (Heist alert bar float clamped to `[0, 1]`). Lockdown
+  countdown uses S→C `0x0163` with `timerType == 8` (`0x1404c3ad0`; [30](30-hud-signals-and-timers.md) §2).
+- **C→S `0x0279`** (sign contract, `3 + n` B): `u8 n`, `n × u8` rogue row (`0xff` empty).
+- **C→S `0x027d`** (reveal blueprint, 5 B): `u8 wingIndex`, `u8 roomTarget`, `u8 revealerRow`.
+- **C→S `0x027e`** (confirm blueprint plans, 2 B): empty payload.
+- **C→S `0x027f`** (assign wing crew, `4 + n` B): `u8 wingIndex`, `u8 n`, `n × u8` rogue row (`0xff` empty).
+- Heist biome `.dgr` graphs (`HeistBunker*`–`HeistMansion*`) have `Nodes: 0, Edges: 0` and depend on the unported
+  `HeistPlugin` terrain plugin, so `0x0279` / `0x027e` keep contracts and Markers rather than opening broken portals.
+- **HeistContract** item component (writer `0x1424ac540`, reader `0x1424ac770`): `u32 LE` seed,
+  `u8` area level, `u8` `HeistObjectives` row, `u8` job count, `u8` NPC count, `jobCount × (u8 HeistJobs row, u8 level)`,
+  `npcCount × u8 HeistNPCs row`. Adiyah's `EndlessHeistContracts` option (`NPCTalkCategory` row 39, `NPCShop` row 37)
+  and contract drops/execution await `HeistContract` item save support and `HeistPlugin` terrain generation.
+
 ### Horticrafting Station (recipe browser and execution)
 
 HideoutScene places `Metadata/MiscellaneousObjects/Harvest/CraftingSilo_Hideout` beside the ordinary bench on clear floor in every selected hideout. The object has Positioned (blocking size 8), BaseEvents, Animated, MinimapIcon and InteractionAction, with no HideoutDoodad or StateMachine payload. Its built-in Animated model is harvest_workbench.ao. The Gateway registers a blocker and handles its 0x24 interaction separately from the ordinary bench.
@@ -682,11 +764,69 @@ The arena's authored initiator placement supplies the position where available.
 
 The module now sends these native object states and a stable affix preview; shared boss skill kits supply combat.
 Live Hysteriagate shows the familiar entity, native Wave 1/15 prompt and the rolled affixes.
+The wave's reward types ride the initiator's ObjectMagicProperties and Stats: `AfflictionMapReward1..9`
+(`AfflictionRewardMapMods`, Mods rows 23338–23346) carry `map_endgame_affliction_reward_N`, whose
+`affliction_reward_type` formatter treats the stat value as 1-based (`value - 1` is the `AfflictionRewardTypes` id),
+so the module sends each id incremented.
+
+The Delirium reward HUD is driven natively by ruleset `AfflictionEndGameRules` (`Rulesets` row 103 / `0x67`, factory
+`0x141764c70`, reader `0x141745400`), installed via S→C `0x1f` and updated via S→C `0x2c9` ([03](03-area-and-world.md) §8):
+
+- **Mode `1`** (reward tiles): `u8 1`, `u8 count`, then `count` × 13-byte little-endian entries
+  `{u8 type, u32 current, u32 max, u32 count}` (`0x141fbacc0` → `0x142172a00` → instance `+0xda58` → HUD listener
+  `0x1403341a0`). Sending `count = 0` clears and hides the HUD when a wave ends.
+- **Mode `0`** carries fog state alongside the same reward-tile stream.
+
+Map Delirium Mirrors (`Metadata/MiscellaneousObjects/Affliction/AfflictionInitiator`, `StateMachine` `"interacted"`)
+use `AfflictionEncounterRules` (`Rulesets` row 102 / `0x66`, ctor `0x141742140`, slot 8 S→C
+`0x2c9` reader `0x1417442e0`) and skip/end button C→S `0x0260` (2 B, senders `0x140deb800` / `0x142172b40`):
+
+- **Mode `0`** (snapshot): `u8 0`, `u8 active`, `u8 ended`, `f32 LE outerElapsed`, `f32 LE innerElapsed`,
+  `f32 LE innerDelay` (`+inf` = `0x7f800000` from `0x14015a9b0` until dissipating), `f32 LE pauseTimer`, `u8 paused`,
+  `i32 LE mirrorX`, `i32 LE mirrorY`, `u32 LE mirrorEntityId`, `u8 regionCount`, `regionCount × 28 B LE`
+  (`i32 minX, minY, maxX, maxY, originX, originY, f32 distOffset`), then the `0x141fbacc0` reward-tile stream.
+- **Mode `1`** (reward tiles): identical to `AfflictionEndGameRules` mode 1.
+- **Mode `2`** (pause update, `0x141744680`): `u8 2`, `f32 LE pauseTimer`, `u8 paused`.
+- Out-of-fog 5 s countdown uses S→C `0x0163` with `MissionTimerType.Affliction` (`7`).
+
+In a retail 3.30 Malformation map the area header listed rulesets 102, 143, 155 and 162, and the terrain header
+included the ordinary Affliction plugin (2161, state byte zero). The map also requested preload group 53 (Affliction).
+A Malformation map without a Mirror omitted 53 and row 102 while retaining rulesets 143, 155 and 162.
+The initial snapshot arrived before world entry with both flags clear, both elapsed times at −1.8 seconds, an infinite
+inner delay, the Mirror's entity ID, and one rectangle per fog region. The Mirror's awake create followed it
+before world entry. Crossing the Mirror set the first flag, followed by its interacted state update.
+The finished snapshot kept that flag set, set the second flag, and cleared the reward tiles.
+
+The client animates both normal fog edges from `AfflictionBalancePerLevel`. On a level-68 map the leading
+edge slows from 150 to 44 cells per second during its first seven seconds. The trailing edge starts after
+20 seconds at one cell per second and accelerates at 0.38 cells per second squared before area modifiers.
+The third float remains positive infinity while both edges travel. A finite value tells the renderer to
+accelerate dissipation by a factor of 2,000 after that time (`0x141fbab50`). Sending 25 at 25 seconds
+made both rendered radii coincide two seconds later on Beach, while the server still considered the encounter active.
+
+Immediately before the activation and completion snapshots, retail sent the environment update for
+`LeagueAfflictionEncounter` (`Metadata/EnvironmentSettings/LeagueAfflictionEncounter.env`). Retail 3.30 uses
+S→C `0xe5` and environment row 1198. In 3.29.3c/d the same environment is row 1193 and the update is
+S→C `0xdf`. The writer at `0x142179c50` emits a byte count followed by a big-endian row (u16), a byte
+(zero for the Mirror), and a big-endian 32-bit value. The capture contains one entry, with +2.0 on opening
+and −2.0 on closing when read as floats.
+This environment sets desaturation, the `Affliction12.dds` colour lookup and the `DeliriumRegular` music.
+The separate `AfflictionFog` entry in `MiscAnimated` references the screen-space fog and ash attachment.
+The 3.29 item table also names the Simulacrum Splinter `CurrencyAfflictionShard`. The separate Viridian
+Wildwood area is `AzmeriLeagueArea` and has its own ruleset, `AzmeriRules`.
+
+Each reward type tracks its own bar (`RewardGoal`: wave progress divided by `RewardPace`, explicit server policy) and
+completed cycle count (`x`); kills advance every bar and the wave pays all counted rewards at once when it ends, at
+each arena's measured `RewardSpot` (or the player's cell). The five arenas also use measured `StashSpot` and
+`StarterSpot` placements. `InstanceEvents.AreaWaypoint` suppresses the arena's authored waypoint because the encounter
+is entered from the map device and left through its portal. `ServerLevels.Level.TileAt` resolves the `.tdt` covering a
+cell (23 × 23 cells per tile slot) so Lunacy's Watch keeps wave spawns off `AfflictionShip_v01_01.tdt`. Leftover hostile
+monsters (boss summons and phased bodies, excluding friendly player minions) are cleared on wave start and completion.
 `AfflictionMinionBase.ot` independently hides its models in `create_state_visible_0` / `on_state_visible_0`;
 live waves were attacking and dying while their health bars floated over invisible bodies.
 The `visible` shared state is 1 (server override), including the shared monster origin used for re-entry.
 Updating an already-created monster from 0 to 1 also runs its native spawn effect.
-The separate in-combat reward HUD, fog, specialised boss behaviours and the full fifteen-wave clear remain incomplete or unverified.
+Fog visual state, specialised boss behaviours and the full fifteen-wave clear remain incomplete or unverified.
 GGG's [3.25 notes](https://www.pathofexile.com/forum/view-thread/3531661) establish the fifteen-wave version;
 exact population, reward-tier and exclusive drop weights are server policy, not published GGG probabilities.
 
@@ -870,3 +1010,55 @@ the exported SulphiteEnrage rows do not disclose the official daemon's radius or
 - **League hub stashes.** The Menagerie (stash 455 480 0°, guild stash 440 480 0°, placed live 2026-10-30), the
   Forbidden Sanctum (116 160, 106 166), Kingsmarch, the Rogue Harbour and the Monastery of the Keepers (offsets from the
   arrival) get a stash and a guild stash, as the Mine Encampment does.
+- **Hideout decorations, `/save_hideout`, music box and Item Display Case (3.29.3c).**
+  - `C→S 0x16` command 50 (`Commands.dat` row 49 `SaveHideout` + 1) and `/save_hideout` emit `S→C 0x0213` for the
+    active hideout template.
+  - `S→C / C→S 0x0213` (class `0x1435ca770`, writer `0x141fa3630` → `0x141fab3f0`, reader `0x141fa36e0` → `0x141fab5f0`):
+    variable length `9 + count × 11` bytes (framed up to 4096 doodads; saved custom decorations capped at 750). Layout:
+    `u16 BE hideout_hash` (`Hideouts.HASH16`), `u16 BE music_hash` (`Music.HASH16`, `0` = default), `u8 environment`,
+    `u16 BE count`, `count × (u32 BE MtxTypeGameSpecific.HASH32, u16 BE x, u16 BE y, u16 BE rotation, u8 fv)` where
+    `fv = (variation & 0x7f) | (mirrored ? 0x80 : 0)`. Import validates owner, hideout hash match, bounds, and empty
+    display cases before replacing saved decorations and repositioning functional stations.
+  - `C→S 0x59` / `0x5a`, 16 bytes (writer `0x141f99e90`, both sent by the editor's placement `0x140204570`): u32 BE
+    id, u16 BE x, u16 BE y, f32 BE rotation, u8 variation, u8 flags (bit 0 mirrored). **0x59** (sender `0x1421669d0`)
+    names an owned record (0x1f4 flags 1: MtxTypes row + 1, [23](23-microtransactions.md) §1), **0x5a** (sender
+    `0x142166a40`) the decoration's MtxTypes HASH32 itself: the panel's decorations that need no record (Bestiary's
+    crates and troughs, live 2026-11-22). The MtxTypes hash is also the MtxTypeGameSpecific one, so it finds the
+    HideoutDoodads row. Capped at 750 custom decorations per hideout. A pet (no HideoutDoodads row) is its Pet.dat object
+    with PetAi owner 0, at its saved facing. A type the server cannot write gets a chat line instead.
+  - `C→S 0x5c` (6 bytes, the generic u32 class `0x1431767e8`): the editor's Delete key (`0x140204210`, VK_DELETE) on
+    the selected object, u32 BE its object id. It and `C→S 0x5d` (6 bytes, u32 BE object id) reclaim a custom
+    decoration (core stations, NPCs, and occupied Item Display Cases are protected); on a map device variant or its
+    button they bring back the template's device.
+  - `C→S 0x5e` (3 bytes, writer `0x140e27920`, sender `0x140213f10`): u8 mode (0 reclaims all custom decorations, 1 also
+    resets saved station placements; refused while any Item Display Case holds a stored item).
+  - `C→S 0x255` (4 bytes, writer `0x141f99160`, sender `0x140bb8010`): u16 BE `Music.dat` row (`0xffff` = default);
+    persisted in the hideout save and reported by `/save_hideout`. 3.29.3c has no `S→C 0x255` handler because the
+    client starts local track playback in `0x140bb7f57` before sending (re-entry replay is not wired).
+  - Item Display Case (`Metadata/MiscellaneousObjects/Hideout/ItemDisplayCase`): its `ItemDisplayCase` component reads
+    0 bytes (`0x1400ecff0`). Clicking opens `S→C 0x7b` kind `0x49` (`0x140dcb9c0`); `C→S 0x67` (14 bytes, writer
+    `0x141f973b0`, sender `0x140705a40`: u32 object, u32 cursor inventory, u32 item) places/swaps a cursor item, and
+    `C→S 0x68` (7 bytes, writer `0x141f96e50`: u32 object, u8 flag) toggles or reclaims it. Stored items are strictly
+    league-scoped in the account's league stash, reject quest items, and block reclaiming/resetting while occupied.
+- **Horticrafting Ctrl + click, bench close, and recipe unlock notifications.**
+  - `C→S 0xf8` (8 bytes, writer `0x141f993f0`, sender `0x14216eb70`): `u32 BE item id`, `u8 fromExpanded`, `u8 intoStation`
+    quick-moves an item between carried inventory and `HarvestCraftingItem` (row 43).
+  - `C→S 0xf9` (10 bytes, writer `0x141fa0040`, sender `0x140312da0`): u32 BE item id, u8 flags, u16 BE stash tab, u8
+    intoStation moves an item into or out of `HarvestCraftingItem` (row 43) from inventory or personal stash.
+  - `C→S 0x2b1` (4 bytes, writer `0x141f9a380`, sender `0x140c40b80`): `u8 flags`, `u8 uiKind` (`0x33` crafting bench);
+    clears the open bench state and removes the bench balance inventory view.
+  - Flipping a `RecipeUnlockDisplay.RecipeId` league quest flag bit `0 → 1` via `PlayerLeagueQuestFlagsUpdate` triggers
+    the client's native recipe unlock toast (`0x140d6d030` → `0x1402a7210`), paired with `S→C 0x01d6` (`Mods.HASH32`).
+- **Atlas endgame deltas, Scrying, Primordial Altar HUD, Vault Pass, and Delve live sync (3.29.3c).**
+  - `S→C 0x01a5` (4 bytes, read `0x1421b09f0`): `u8 regionIndex`, `u8 upgraded` toggles one Voidstone T16 quadrant bit incrementally.
+  - `S→C 0x7b` kind `0x13` (`0x14216a456` → `0x140dcb750`: `a = 1`, `b = sourceObjectId`) opens the Atlas in Scrying mode; `C→S 0x01a7` (10 bytes: `u16 BE fromAreaHash`, `u16 BE toAreaHash`, `u32 BE objectId`) sets the destination map to use the source map’s divination-card pool.
+  - `C→S 0x0075` (12 bytes: `u32 BE inventoryId`, `u32 BE itemId`, `u16 BE nodeHash16`) and `C→S 0x0076` (17 bytes: `u32 BE typeHash`, `u32 BE inventoryId`, `u16 BE tabIndex`, `u16 BE subIndex`, `u8 flags`, `u16 BE nodeHash16`) apply currency items to Atlas nodes.
+    The 3.29.3d client sends `0x0075` for a carried Scrying Orb and for consecutive applications from a carried Orb of Scouring stack while Shift is held. The type-based form has no individual Scrying Orb origin.
+    The ScryingOrb item component carries its source WorldAreas HASH16 as a little-endian u16 (reader `0x14250a320`). The destination comes from the Atlas click. An Orb of Scouring removes the connection from either endpoint.
+  - `Rulesets.dat` row `99` (`AtlasPrimordialBossInfluenceRules`, `0x141750170` / `0x141e4c7e0`): `S→C 0x001f` + `S→C 0x02c9` sub-id `0` carries 6 lists of `(u8 count, count × (u16 LE Mods.HASH16, compact-int stat values))` for the Primordial Altar HUD tracker.
+  - Eldritch Altars (`TangleAltar` / `CleansingFireAltar`): area stat `0x2a03` (`map_atlas_primordial_boss_influence`: `1` Tangle, `2` Cleansing Fire, `0x140c78279`) chooses frame art; altar choices sit in `0x02bb` `BaseData` (`0x140c78140`: 12 `int32[]` keys, `values[0] = Mods.HASH32`, `values[1..] = statValues`); clicking an option sends `C→S 0x028e` (7 bytes, `0x141f96e50`: `u32 BE altarEntityId`, `u8 choice` `1|2`).
+  - `S→C 0x007b` Atlas/device screens (`0x142169dd0`): kind `0x42` (`MemoryLinesMapDeviceScreen`, `0x140dcba80`, `C→S 0x0297`), kind `0x52` (`MavenInvitationMapDeviceScreen`, `0x140dcbb20`, `u8 invSlot 0..10`, `C→S 0x0298`), and kind `0x1e` (`KiracMissionUI`, no-op in 3.29 — Kirac missions are replaced by Astrolabe Shaped Regions via `0x01a3` `0x10`, while `KiracLevels` drives Kirac's shop level/reroll at `0x140755a00`).
+  - `Rulesets.dat` row `112` (`MavenBossFightRules`, `0x141731a60`): `S→C 0x001e` carries `"maven_boss_start_rings"` / `"maven_boss_stop_rings"`, and `S→C 0x02c9` sub-id `0` (`u8 state, 4×f32 LE`), `1` (stop rings), and `2` (start rings) drive the Maven arena ring/memory-game visuals.
+  - `S→C 0x012a` (read `0x1421ad220`): `u16 BE mapCompletionCount`, `WStr passId`, `u8 purchased`, `u8 active`, `u8 trackFlags`, `u64 LE unlockedMask`, `u64 LE claimedMask`, `u8 hasUnclaimedRewards` (Atlas Vault Pass).
+  - Delve live updates: `S→C 0x0227` (6 bytes: `u32 BE azurite`), `S→C 0x022c` (`u16 BE count`, `count × 4×i32 BE` chart delta), `S→C 0x0242` (`u8 count`, `count × 4×i32 BE` confirmed Crawler route echo after `C→S 0x0241`).
+  - Labyrinth Divine Font (`LabyrinthBlessingBench`): `S→C 0x0246` (read `0x1421b43b0`: `u8 count`, `count × u16 BE LabyrinthCraftOptions.HASH16`, `u8 remainingUses`), `S→C 0x02a2` (read `0x141fa8860`: `u64 LE count`, `count × item.Wire()`), `C→S 0x0247` (`u16 BE optionHash16`), `C→S 0x0245` (`u8`), `C→S 0x02a3` (`u8 index`); gem slot is `StrMasterCrafting` (inventory row 16, `0x140bcbd36`).

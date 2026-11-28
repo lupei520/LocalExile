@@ -6,7 +6,7 @@ namespace GameServer.Core.Diagnostics;
 /// <summary>
 /// The servers' console log (live.ps1 redirects it to logs\live-*.log). Install() puts the local time (HH:mm:ss.fff) in
 /// front of every line of stdout and stderr, so the Gateway's log lines up with the client's Client.txt, Frida traces
-/// (F:/LocalExile-RE-Database/scripts/re/frida/trace-crash.js prints the same clock) and the other servers' logs, and writes any unhandled
+/// (F:/LocalExile-RE-Database/F:/LocalExile-RE-Database/scripts/re/frida/trace-crash.js prints the same clock) and the other servers' logs, and writes any unhandled
 /// exception, a fire-and-forget task's included, whole. Game_LOG_TIMESTAMPS=0 leaves the lines as they are.
 /// </summary>
 public static class ServerLog
@@ -84,10 +84,10 @@ public sealed class TimestampedWriter(TextWriter inner, Func<DateTime>? clock = 
 /// <summary>
 /// The dev traces: log lines too many for every run, on with Game_TRACE=&lt;category&gt;[,…] or Game_TRACE=all.
 /// Categories: move (movement messages with QPC stamps), latency (per-phase timings), ticks (every 50th 0x1b tick),
-/// ai (monster chase moves), packets (every message in both directions, hex), projectiles (each projectile release,
+/// ai (monster chase moves), packets (every message in both directions, hex), client (every C→S message, ticks too, hex), projectiles (each projectile release,
 /// flight visual, area object and end), sync (the server's position estimates every 50 ms, QPC stamped, for
 /// F:/LocalExile-RE-Database/scripts/re/sync_report.py), combat (each kill explosion and its hits), skills (each gem skill a stat rebuild
-/// resolves). The older Game_MOVE_TRACE=1 and Game_LATENCY_METRICS=1 still turn on move and latency.
+/// resolves), budget (each world frame whose step, settle and write took longer than a frame). The older Game_MOVE_TRACE=1 and Game_LATENCY_METRICS=1 still turn on move and latency.
 /// </summary>
 public static class ServerTrace
 {
@@ -98,10 +98,12 @@ public static class ServerTrace
     public static readonly bool Ticks = Enabled("ticks");
     public static readonly bool Ai = Enabled("ai");
     public static readonly bool Packets = Enabled("packets");
+    public static readonly bool Client = Enabled("client");
     public static readonly bool Sync = Enabled("sync");
     public static readonly bool Projectiles = Enabled("projectiles");
     public static readonly bool Combat = Enabled("combat");
     public static readonly bool Skills = Enabled("skills");
+    public static readonly bool Budget = Enabled("budget");
 
     public static bool Enabled(string category) => On.Contains("all") || On.Contains(category);
 

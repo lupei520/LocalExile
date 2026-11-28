@@ -8,23 +8,38 @@ public readonly record struct KillRecovery(int Life, int LifePct, int Mana, int 
 {
     // "Gain X Life per Ignited Enemy Killed", "Recover X% of Life on Killing a Chilled Enemy", "+X Energy Shield gained on
     // Killing a Shocked Enemy", "+X Mana gained on Killing a Frozen Enemy".
-    public readonly record struct Ailing(int IgnitedLife, int ChilledLifePct, int ShockedEnergyShield, int FrozenMana);
+    public readonly record struct Ailing(int IgnitedLife, int ChilledLifePct, int ShockedEnergyShield, int FrozenMana)
+    {
+        public int PoisonedLifePct { get; init; }
+        public int LifePermyriadPerPoison { get; init; }
+        public int CursedLifePct { get; init; }
+        public int CursedEnergyShieldPct { get; init; }
+        public int LifePctPerWither { get; init; }
+    }
     public Ailing When { get; init; }
 
-    public static KillRecovery From(Func<string, int> get, int level)
+    public static KillRecovery From(Func<uint, int> get, int level)
     {
-        bool life = !LifeRecovery.NonLeechBlocked(get), shield = get("cannot_recover_energy_shield") == 0;
+        bool life = !LifeRecovery.NonLeechBlocked(get), shield = get(Stat.CannotRecoverEnergyShield) == 0;
+        int flatLife = ActorScale.Saturate((long)get(Stat.BaseLifeGainedOnEnemyDeath) + (long)get(Stat.LifeGainedOnEnemyDeathPerLevel) * level);
         return new(
-            life ? get("base_life_gained_on_enemy_death") + get("life_gained_on_enemy_death_per_level") * level : 0,
-            life ? get("recover_%_maximum_life_on_kill") : 0,
-            get("base_mana_gained_on_enemy_death") + get("mana_gained_on_enemy_death_per_level") * level,
-            get("recover_%_maximum_mana_on_kill") + get("maximum_mana_%_gained_on_kill"),
-            shield ? get("base_energy_shield_gained_on_enemy_death") + get("energy_shield_gained_on_enemy_death_per_level") * level : 0,
-            shield ? get("recover_energy_shield_%_on_kill") : 0)
+            life ? flatLife : Math.Min(0, flatLife),
+            life ? get(Stat.RecoverPctMaximumLifeOnKill) : 0,
+            get(Stat.BaseManaGainedOnEnemyDeath) + get(Stat.ManaGainedOnEnemyDeathPerLevel) * level,
+            get(Stat.RecoverPctMaximumManaOnKill) + get(Stat.MaximumManaPctGainedOnKill),
+            shield ? get(Stat.BaseEnergyShieldGainedOnEnemyDeath) + get(Stat.EnergyShieldGainedOnEnemyDeathPerLevel) * level : 0,
+            shield ? get(Stat.RecoverEnergyShieldPctOnKill) : 0)
         {
-            When = new(life ? get("life_gained_on_killing_ignited_enemies") : 0,
-                life ? get("recover_%_maximum_life_on_killing_chilled_enemy") : 0,
-                shield ? get("gain_X_energy_shield_on_killing_shocked_enemy") : 0, get("recover_X_mana_on_killing_frozen_enemy")),
+            When = new(life ? get(Stat.LifeGainedOnKillingIgnitedEnemies) : 0,
+                life ? get(Stat.RecoverPctMaximumLifeOnKillingChilledEnemy) : 0,
+                shield ? get(Stat.GainXEnergyShieldOnKillingShockedEnemy) : 0, get(Stat.RecoverXManaOnKillingFrozenEnemy))
+            {
+                PoisonedLifePct = life ? get(Stat.RecoverPctMaximumLifeOnKillingPoisonedEnemy) : 0,
+                LifePermyriadPerPoison = life ? get(Stat.RecoverPermyriadMaximumLifePerPoisonOnEnemyOnKill) : 0,
+                CursedLifePct = life ? get(Stat.RecoverPctMaximumLifeOnKillingCursedEnemy) : 0,
+                CursedEnergyShieldPct = shield ? get(Stat.RecoverPctMaximumEnergyShieldOnKillingCursedEnemy) : 0,
+                LifePctPerWither = life ? get(Stat.LifeGainedOnKillPerWitherStackOnSlainEnemyPct) : 0,
+            },
         };
     }
 
@@ -41,31 +56,57 @@ public static partial class Game
 {
     // A hostile monster the player killed (MonsterKilled, CommitProjectileKill): its "on kill" recovery, at once. The
     // amounts follow the last player stat snapshot (ConfigureLeech), so a pack's deaths do not each rebuild the stats.
-    public static void RecoverOnKill(ClientState conn, SpawnedMonster m) => RecoverOnKill(conn, m, null);
-
-    static void RecoverOnKill(ClientState conn, SpawnedMonster m, TinctureKillBonus? tincture)
+    public static void RecoverOnKill(Player player, SpawnedMonster m)
     {
-        lock (conn.Monsters)
+        if (RecoverOnKill(player, m, null) is int deathEpoch)
+            _ = AreaFrames.Start(() => PlayerDiedAtEpoch(player, "death from life lost on kill", deathEpoch));
+    }
+
+    static int? RecoverOnKill(Player player, SpawnedMonster m, TinctureKillBonus? tincture)
+    {
+        var session = LeechOf(player);
+        if (player.PlayerLife == 0) return null;
+        // The corpse keeps its killing hit's ailments (wiki Ailment: they count as killing an affected enemy); a
+        // shattered one kept only that it was frozen.
+        double now = ProjectileWorldTime(player);
+        var k = session.OnKill.For(m.Ignites.Burning || m.Ignites.DiedBurning, m.Ailments.Magnitude(MonsterElementalAilments.Kind.Chill, now) > 0,
+            m.Ailments.ShockedAtDeath(now), m.Ailments.FrozenAtDeath(now));
+        var conditions = session.OnKill.When;
+        if (m.CursedAtDeath)
+            k = k with
+            {
+                LifePct = ActorScale.Saturate((long)k.LifePct + conditions.CursedLifePct),
+                EnergyShieldPct = ActorScale.Saturate((long)k.EnergyShieldPct + conditions.CursedEnergyShieldPct),
+            };
+        int poisonStacks = conditions.PoisonedLifePct != 0 || conditions.LifePermyriadPerPoison != 0
+            ? m.Poisons.StacksAtDeath(now) : 0;
+        if (poisonStacks > 0)
+            k = k with { LifePct = ActorScale.Saturate((long)k.LifePct + conditions.PoisonedLifePct) };
+        if (conditions.LifePctPerWither != 0 && m.WitherStacksAtDeath > 0)
+            k = k with { LifePct = ActorScale.Saturate((long)k.LifePct + (long)m.WitherStacksAtDeath * conditions.LifePctPerWither) };
+        k = k with { Life = k.Life + (session.RecoversLife ? m.Curses[Stat.LifeGrantedWhenKilled] + (tincture?.Life ?? 0) : 0),
+            Mana = k.Mana + m.Curses[Stat.ManaGrantedWhenKilled] + (tincture?.Mana ?? 0) };
+        static double Amount(int flat, int pct, uint maximum) => Math.Floor(flat + maximum * (double)pct / 100);
+        uint life = player.PlayerLife, mana = player.PlayerMana;
+        double lifeChange = conditions.LifePermyriadPerPoison == 0 || poisonStacks == 0
+            ? Amount(k.Life, k.LifePct, player.PlayerMaxLife)
+            : (double)decimal.Floor(k.Life + player.PlayerMaxLife
+                * (k.LifePct * 100m + poisonStacks * (decimal)conditions.LifePermyriadPerPoison) / 10_000m);
+        player.PlayerLife = lifeChange < 0 ? VaalImmortalCallLife(player, (uint)Math.Max(0, life + lifeChange), now)
+            : PetrifiedBlood.RecoverLife(player, life, lifeChange, ref session.LifeInstantCarry, minimum: 1);
+        // Sent with the next vitals update, as instant leech is.
+        session.InstantLifeChanged |= life != player.PlayerLife;
+        if (player.PlayerLife == 0)
         {
-            var session = LeechOf(conn);
-            if (conn.PlayerLife == 0) return;
-            // The corpse keeps its killing hit's ailments (wiki Ailment: they count as killing an affected enemy); a
-            // shattered one kept only that it was frozen.
-            double now = ProjectileWorldTime(conn);
-            var k = session.OnKill.For(m.Ignites.Burning || m.Ignites.DiedBurning, m.Ailments.Magnitude(MonsterElementalAilments.Kind.Chill, now) > 0,
-                m.Ailments.ShockedAtDeath(now), m.Ailments.FrozenAtDeath(now));
-            k = k with { Life = k.Life + (session.RecoversLife ? m.Curses["life_granted_when_killed"] + (tincture?.Life ?? 0) : 0),
-                Mana = k.Mana + m.Curses["mana_granted_when_killed"] + (tincture?.Mana ?? 0) };
-            static double Amount(int flat, int pct, uint maximum) => Math.Max(0, Math.Floor(flat + maximum * (double)pct / 100));
-            uint life = conn.PlayerLife, mana = conn.PlayerMana;
-            conn.PlayerLife = PetrifiedBlood.RecoverLife(conn, life,
-                Amount(k.Life, k.LifePct, conn.PlayerMaxLife), ref session.LifeInstantCarry, minimum: 1);
-            conn.PlayerMana = RecoveryPool.Advance(mana, (uint)UnreservedMana(conn), Amount(k.Mana, k.ManaPct, conn.Pools.Mana),
-                ref session.ManaInstantCarry);
-            conn.EnergyShield.Gain(Amount(k.EnergyShield, k.EnergyShieldPct, conn.EnergyShield.Maximum));
-            // Sent with the next vitals update, as instant leech is.
-            session.InstantLifeChanged |= life != conn.PlayerLife;
-            session.InstantManaChanged |= mana != conn.PlayerMana;
+            player.InvalidateIncomingHits();
+            ClearWardBreakOnDeath(player);
+            RecordHardcoreDeath(player);
+            return player.IncomingHitEpoch;
         }
+        player.PlayerMana = RecoveryPool.Advance(mana, (uint)UnreservedMana(player), Math.Max(0, Amount(k.Mana, k.ManaPct, player.Pools.Mana)),
+            ref session.ManaInstantCarry);
+        player.EnergyShield.Gain(Math.Max(0, Amount(k.EnergyShield, k.EnergyShieldPct, player.EnergyShield.Maximum)));
+        session.InstantManaChanged |= mana != player.PlayerMana;
+        return null;
     }
 }

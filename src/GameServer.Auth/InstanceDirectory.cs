@@ -23,19 +23,133 @@ sealed class InstanceDirectory(InstanceRegistry registry, AccountService? accoun
     private readonly ConcurrentDictionary<uint, TicketInfo> _tickets = new();
     // Each character's latest ticket: a connection closing after its character re-entered the same instance (Instance
     // Manager) must not take it out of that instance.
-    private readonly ConcurrentDictionary<string, uint> _latest = new();
+    private readonly ConcurrentDictionary<string, uint> _latest = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, LoginLink> _links = new(StringComparer.OrdinalIgnoreCase);
+    private GatewayChannel? _gateway;
+
+    /// <summary>True when <paramref name="areaId"/> is a known login town in this Auth instance.</summary>
+    public bool IsKnownTown(string areaId) =>
+        !string.IsNullOrEmpty(areaId) && _towns.Any(t => string.Equals(t.Id, areaId, StringComparison.Ordinal));
+
+    /// <summary>Persistent reverse NDJSON control link from Gateway to Auth on <see cref="InstanceControl.Port"/>.</summary>
+    sealed class GatewayChannel(TcpClient tcp, NetworkStream stream, StreamReader reader) : IDisposable
+    {
+        readonly SemaphoreSlim _gate = new(1, 1);
+        readonly TaskCompletionSource _closed = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        int _disposed;
+
+        public Task Closed => _closed.Task;
+
+        public async Task<ControlResponse?> CallAsync(ControlRequest request, TimeSpan timeout, CancellationToken ct)
+        {
+            if (Volatile.Read(ref _disposed) != 0) return null;
+            using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            linked.CancelAfter(timeout);
+            bool acquired = false;
+            try
+            {
+                await _gate.WaitAsync(linked.Token);
+                acquired = true;
+                if (Volatile.Read(ref _disposed) != 0) return null;
+                byte[] line = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(request, InstanceControl.Json) + "\n");
+                await stream.WriteAsync(line, linked.Token);
+                await stream.FlushAsync(linked.Token);
+                string? reply = await reader.ReadLineAsync(linked.Token);
+                if (reply is null) { Dispose(); return null; }
+                return JsonSerializer.Deserialize<ControlResponse>(reply, InstanceControl.Json);
+            }
+            catch (OperationCanceledException) when (!acquired)
+            {
+                return null;
+            }
+            catch (Exception ex) when (ex is IOException or SocketException or ObjectDisposedException or OperationCanceledException or JsonException)
+            {
+                Dispose();
+                return null;
+            }
+            finally
+            {
+                if (acquired)
+                {
+                    if (Volatile.Read(ref _disposed) == 0) _gate.Release();
+                    else try { _gate.Release(); } catch (ObjectDisposedException) { }
+                }
+            }
+        }
+
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+            _closed.TrySetResult();
+            try { tcp.Close(); } catch { }
+            try { reader.Dispose(); } catch { }
+        }
+    }
+
+    /// <summary>Notifies the attached Gateway that a new character was created so mods can inspect options and override
+    /// starting town, level, or start kit before S→C 0x15 / 0x13 are sent.</summary>
+    public async Task<LoginServerSession.CharacterCreatedEffects?> NotifyCharacterCreatedAsync(
+        string account, Character character, League league, IReadOnlyDictionary<string, string> options,
+        CancellationToken ct = default)
+    {
+        var channel = Volatile.Read(ref _gateway);
+        if (channel is null) return null;
+        var request = new ControlRequest
+        {
+            Op = "character_created",
+            Account = account,
+            CharacterId = character.Id,
+            Character = character.Name,
+            Class = (int)character.Class,
+            League = league.Name,
+            Hardcore = league.Hardcore,
+            Ssf = league.Ssf,
+            LeagueForm = league.Form,
+            CreationOptions = options.Count > 0 ? new Dictionary<string, string>(options, StringComparer.OrdinalIgnoreCase) : null,
+        };
+        var reply = await channel.CallAsync(request, TimeSpan.FromSeconds(5), ct);
+        if (reply is null)
+        {
+            Interlocked.CompareExchange(ref _gateway, null, channel);
+            Console.WriteLine($"[auth] character_created handoff for {character.Name}: gateway channel unavailable; using defaults");
+            return null;
+        }
+        if (!reply.Ok)
+        {
+            Console.WriteLine($"[auth] character_created handoff for {character.Name} failed: {reply.Error ?? "unknown error"}");
+            return null;
+        }
+        return new LoginServerSession.CharacterCreatedEffects(reply.StartingAreaId, reply.StartingLevel, reply.SuppressStartKit);
+    }
+
+    /// <summary>True when <paramref name="character"/> currently has an active login link or live instance presence.</summary>
+    public bool IsCharacterActive(string character)
+    {
+        if (_links.ContainsKey(character)) return true;
+        if (_latest.TryGetValue(character, out uint ticket)
+            && _tickets.TryGetValue(ticket, out var info)
+            && registry.Get(info.Instance) is { } inst
+            && inst.Players.Contains(character))
+            return true;
+        return false;
+    }
 
     public sealed record TicketInfo(string Character, ulong Instance, ushort Area, League? League, CharacterClass Class,
         int Level, Guid? CharacterId, ushort PortraitFrame = 0);
 
     /// <summary>A logged-in client's login connection. Writes go through <see cref="SendAsync"/> (the reply loop and the
     /// control server both write).</summary>
-    public sealed class LoginLink(NetworkStream stream, ConnectionCiphers ciphers, LoginServerSession session, string peer)
+    public sealed class LoginLink(NetworkStream stream, ConnectionCiphers ciphers, LoginServerSession session, string peer, Action? close = null)
     {
         private readonly SemaphoreSlim _lock = new(1, 1);
         public LoginServerSession Session => session;
         public string Peer => peer;
+
+        public void Close()
+        {
+            try { close?.Invoke(); } catch { }
+            try { stream.Close(); } catch { }
+        }
 
         public async Task SendAsync(ILoginMessage message)
         {
@@ -96,16 +210,41 @@ sealed class InstanceDirectory(InstanceRegistry registry, AccountService? accoun
             var tcp = await listener.AcceptTcpClientAsync();
             _ = Task.Run(async () =>
             {
-                using (tcp)
+                bool keepOpen = false;
+                try
                 {
                     var stream = tcp.GetStream();
-                    using var reader = new StreamReader(stream, Encoding.UTF8, leaveOpen: true);
+                    var reader = new StreamReader(stream, Encoding.UTF8, leaveOpen: true);
                     string? line = await reader.ReadLineAsync();
-                    if (line is null) return;
+                    if (line is null) { reader.Dispose(); return; }
+                    ControlRequest? parsed = null;
                     ControlResponse reply;
-                    try { reply = Handle(JsonSerializer.Deserialize<ControlRequest>(line, InstanceControl.Json)!); }
+                    try
+                    {
+                        parsed = JsonSerializer.Deserialize<ControlRequest>(line, InstanceControl.Json);
+                        if (parsed?.Op == "gateway_attach")
+                        {
+                            await stream.WriteAsync(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new ControlResponse { Ok = true }, InstanceControl.Json) + "\n"));
+                            await stream.FlushAsync();
+                            var channel = new GatewayChannel(tcp, stream, reader);
+                            var previous = Interlocked.Exchange(ref _gateway, channel);
+                            previous?.Dispose();
+                            Console.WriteLine("[auth] gateway control channel attached");
+                            keepOpen = true;
+                            await channel.Closed;
+                            Interlocked.CompareExchange(ref _gateway, null, channel);
+                            return;
+                        }
+                        reply = Handle(parsed!);
+                    }
                     catch (Exception ex) { reply = new ControlResponse { Ok = false, Error = ex.Message }; }
                     await stream.WriteAsync(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(reply, InstanceControl.Json) + "\n"));
+                    reader.Dispose();
+                }
+                catch (Exception ex) when (ex is IOException or SocketException or ObjectDisposedException) { }
+                finally
+                {
+                    if (!keepOpen) tcp.Dispose();
                 }
             });
         }
@@ -125,7 +264,7 @@ sealed class InstanceDirectory(InstanceRegistry registry, AccountService? accoun
             return new ControlResponse { Ok = false, Error = $"unknown ticket 0x{req.Ticket:x8}" };
         // Dead/migrated characters retain old ticket records only so disconnect cleanup can leave the old instance.
         // Resolve and transfer must use the current committed account record, never a cached login or ticket snapshot.
-        if (req.Op != "leave" && accounts is not null)
+        if (req.Op is not ("leave" or "logout") && accounts is not null)
         {
             var canonical = accounts.FindCharacter(info.Character);
             if (canonical is null || !HardcoreDeathRules.TicketMatches(canonical, info.CharacterId, info.League?.Name))
@@ -170,6 +309,10 @@ sealed class InstanceDirectory(InstanceRegistry registry, AccountService? accoun
                 AreaInstanceState? inst = req.Instance != 0
                     ? registry.EnterExisting(req.Instance, info.Character, info.League?.Name, info.League?.Ssf ?? false,
                         req.Area, info.CharacterId?.ToString("N"))
+                    : !string.IsNullOrWhiteSpace(req.Owner)
+                        && !string.Equals(req.Owner, info.Character, StringComparison.OrdinalIgnoreCase)
+                        ? registry.EnterPersonal(req.Area, info.Character, req.Owner, info.League?.Name, info.League?.Ssf ?? false,
+                            info.CharacterId?.ToString("N"))
                     : req.New ? registry.EnterNew(req.Area, info.Character, info.League?.Name, info.League?.Ssf ?? false,
                         info.CharacterId?.ToString("N"), req.Seed)
                     : registry.Enter(req.Area, info.Character, info.League?.Name, info.League?.Ssf ?? false,
@@ -179,7 +322,8 @@ sealed class InstanceDirectory(InstanceRegistry registry, AccountService? accoun
                 uint ticket = NewTicket(link.Session, info.Character, inst);
                 return new ControlResponse
                 {
-                    Ok = true, Area = inst.AreaHash, Instance = inst.Id, Seed = inst.Seed, IsTown = inst.IsTown, Ticket = ticket,
+                    Ok = true, Area = inst.AreaHash, Instance = inst.Id, Created = inst.Created.ToUnixTimeMilliseconds(),
+                    Seed = inst.Seed, IsTown = inst.IsTown, Ticket = ticket,
                 };
             }
             case "set_level":
@@ -215,6 +359,13 @@ sealed class InstanceDirectory(InstanceRegistry registry, AccountService? accoun
                     && _tickets.TryGetValue(latest, out var now) && now.Instance == info.Instance)
                     return new ControlResponse { Ok = true };
                 registry.Leave(info.Instance, info.Character);
+                return new ControlResponse { Ok = true };
+            case "logout":
+                if (_links.TryRemove(info.Character, out var logoutLink))
+                {
+                    Console.WriteLine($"[auth] {info.Character}: logout requested by instance; closing login connection {logoutLink.Peer}");
+                    logoutLink.Close();
+                }
                 return new ControlResponse { Ok = true };
             default:
                 return new ControlResponse { Ok = false, Error = $"unknown op {req.Op}" };

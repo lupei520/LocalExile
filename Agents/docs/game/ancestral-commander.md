@@ -136,7 +136,7 @@ The defensive nodes fit in one build: `11217 37852 24701 23061 8455 848 26496 98
   from them ([11](../protocol/11-skills.md) section 10d).
   The target rules at the old place are the server's own; the client's strike there needs a live check.
 - Born under Fire: BuffTemplates 674 gives every living hostile monster within 60 cells of the living player
-  BuffDefinitions 2552 (`base_physical_damage_%_to_convert_to_fire` 50), added and removed as they move at every player tick (250 ms; `EnemyDebuffsTick`, shared with Paladin and Polytheist).
+  BuffDefinitions 2552 (`base_physical_damage_%_to_convert_to_fire` 50), added and removed as they enter and leave the aura's zone (`EnemyDebuffsTick`, shared with Paladin and Polytheist).
   A monster's hit within 60 cells at contact converts half its physical damage to fire, before mitigation, by the
   player's own conversion rules: fire resistance applies, and the fire can ignite on a critical hit.
   Conversion does not take away stun (the wiki's Stun page counts non-physical melee damage too): the hit recovery
@@ -257,5 +257,5 @@ With a `/spawn_mob <variety> unique` close by, a totem killed by those hits show
 which 45% of each hit comes from the next totem.
 Check that the totems rise and die with their animation, and that the client lets a third be placed.
 
-Coverage: `PhreciaFourClassesTests` (admission with the class's own opt-in, and its node stats). The class's earlier
+Coverage: `PhreciaFourClassesTests`, kept with the mod in `tests/` and not run yet (admission with the class's own opt-in, and its node stats). The class's earlier
 Gateway tests went with the Gateway test reset of `3877f119`.

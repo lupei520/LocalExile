@@ -15,7 +15,8 @@ public sealed record HideoutObject(int GridX, int GridY, float Rotation, IReadOn
 {
     public IReadOnlyList<string> Components { get; init => field = Owned.List(value); } = Owned.List(Components);
     public IReadOnlyList<int>? States { get; init => field = Owned.List(value); } = Owned.List(States);
-    static readonly HashSet<string> Supported = ["Positioned", "BaseEvents", "Animated", "InteractionAction", "HideoutDoodad", "StateMachine", "MinimapIcon"];
+    static readonly HashSet<string> Supported = ["Positioned", "BaseEvents", "Animated", "InteractionAction", "HideoutDoodad", "StateMachine", "MinimapIcon", "ItemDisplayCase",
+        "Functions", "ControlZone", "TriggerableBlockage"];
 
     public static bool CanSerialize(IReadOnlyList<string> components) => components.All(Supported.Contains);
 
@@ -27,8 +28,7 @@ public sealed record HideoutObject(int GridX, int GridY, float Rotation, IReadOn
         foreach (string c in Components)
             switch (c)
             {
-                // As the stash's: x, y, rotation, u16 team 0, flags0, flags1 0x02 + two u8 (shown).
-                case "Positioned": w.I32(GridX).I32(GridY).F32(Rotation).U16(0).U8(0).U8(0x02).U8(0).U8(1); break;
+                case "Positioned": w.Positioned(GridX, GridY, Rotation); break;
                 case "Animated": if (Model is null) w.U8(0); else w.U8(1).WStr32(Model); break;
                 case "InteractionAction": w.U8(0); break;
                 case "HideoutDoodad": (Doodad ?? throw new ArgumentException("a HideoutDoodad component needs its doodad")).Write(w); break;
@@ -37,7 +37,8 @@ public sealed record HideoutObject(int GridX, int GridY, float Rotation, IReadOn
                     foreach (int v in States ?? []) w.CompactI(v).U8(0);   // value, flags
                     break;
                 case "MinimapIcon": w.U8(0); break;
-                // BaseEvents is server-only: nothing on the wire.
+                case "TriggerableBlockage": w.U8(0); break;                       // not blocked (QuestObject's form)
+                // BaseEvents is server-only, Functions and ControlZone carry no data: nothing on the wire.
             }
         w.U8(0);                                                                    // tasks
         return w.ToArray();
@@ -51,10 +52,28 @@ public sealed record HideoutObject(int GridX, int GridY, float Rotation, IReadOn
 /// </summary>
 public static class InstanceMapDevice
 {
-    public const ushort ActivateId = 0x00d8, SelectMapId = 0x00e7, MoveId = 0x00e8, SocketId = 0x00f6;
-    public const int ActivateLength = 5, SelectMapLength = 5, MoveLength = 11, SocketLength = 8;
+    public const ushort ActivateId = 0x00d8, SelectMapId = 0x00e7, MoveId = 0x00e8, SocketId = 0x00f6,
+        ActivateMemoryLineId = 0x0297, ActivateMavenInvitationId = 0x0298, SelectEldritchAltarId = 0x028e,
+        UseItemOnAtlasNodeId = 0x0075, UseItemTypeOnAtlasNodeId = 0x0076, AtlasScryId = 0x01a7,
+        AtlasVoidstoneDeltaId = 0x01a5, AtlasVaultPassId = 0x012a;
+    public const int ActivateLength = 5, SelectMapLength = 5, MoveLength = 11, SocketLength = 8,
+        ActivateMemoryLineLength = 3, ActivateMavenInvitationLength = 3, SelectEldritchAltarLength = 7,
+        UseItemOnAtlasNodeLength = 12, UseItemTypeOnAtlasNodeLength = 17, AtlasScryLength = 10;
 
     public static (ushort Target, byte Index) ReadActivate(ReadOnlySpan<byte> m) => ((ushort)(m[2] << 8 | m[3]), m[4]);
+
+    /// <summary>C→S 0x0297 (3 bytes, 0x140c285e8 mode 0x5e MemoryLineMaps1): u8 primordial boss option.</summary>
+    public static byte ReadActivateMemoryLine(ReadOnlySpan<byte> m) => m[2];
+
+    /// <summary>C→S 0x0298 (3 bytes, 0x140c2866c mode 0x56 MavenInvitations): u8 invitation slot index (0..10).</summary>
+    public static byte ReadActivateMavenInvitation(ReadOnlySpan<byte> m) => m[2];
+
+    /// <summary>C→S 0x028e (7 bytes, writer 0x141f96e50, AltarUI 0x140c93470): select an Eldritch Altar option.
+    /// <c>u32 BE altarEntityId</c>, <c>u8 choice</c> (<c>1</c> = top option, <c>2</c> = bottom option).</summary>
+    public readonly record struct SelectEldritchAltar(uint AltarEntityId, byte Choice);
+
+    public static SelectEldritchAltar ReadSelectEldritchAltar(ReadOnlySpan<byte> m) =>
+        new(BinaryPrimitives.ReadUInt32BigEndian(m[2..]), m[6]);
 
     /// <summary>C→S 0x00e7: an Atlas map node picked in the hideout map device. u16 BE WorldAreas HASH16, u8 0x0d.</summary>
     public static (ushort Area, byte Mode) ReadSelectMap(ReadOnlySpan<byte> m) => ((ushort)(m[2] << 8 | m[3]), m[4]);
@@ -105,6 +124,59 @@ public static class InstanceMapDevice
 
     public static Socket ReadSocket(ReadOnlySpan<byte> m) =>
         new(BinaryPrimitives.ReadUInt32BigEndian(m[2..]), m[6], m[7]);
+
+    /// <summary>S→C 0x01a5 (4 bytes, read 0x1421b09f0 / write 0x1421b0970, dispatcher case 0x81
+    /// at 0x142157801): incremental Voidstone T16 region-mask delta (<c>u8 regionBit</c> 0..3, <c>u8 on</c>). Toggles
+    /// bit <paramref name="regionBit"/> of <c>instance+0xd0f8</c> via <c>0x1407d08a0</c> and notifies <c>+0xb178</c>.</summary>
+    public static byte[] AtlasVoidstoneDelta(byte regionBit, bool socketed) =>
+        [0x01, 0xa5, regionBit, socketed ? (byte)1 : (byte)0];
+
+    /// <summary>C→S 0x01a7 (10 bytes, write 0x141fa6080, sender 0x140788370): Atlas Scrying swap
+    /// between two Atlas maps (<c>WorldAreas.HASH16</c> from, to) triggered from <paramref name="ObjectId"/>.</summary>
+    public readonly record struct AtlasScryRequest(ushort FromAreaHash, ushort ToAreaHash, uint ObjectId);
+
+    public static AtlasScryRequest ReadAtlasScry(ReadOnlySpan<byte> m) =>
+        new(BinaryPrimitives.ReadUInt16BigEndian(m[2..]), BinaryPrimitives.ReadUInt16BigEndian(m[4..]),
+            BinaryPrimitives.ReadUInt32BigEndian(m[6..]));
+
+    /// <summary>C→S 0x0075 (12 bytes, write 0x141f9af00, caller 0x14079cb30): apply a currency item
+    /// directly to an Atlas node (<c>u32 BE inventoryId</c> from <c>msg+0x14</c>, <c>u32 BE itemId</c> from
+    /// <c>msg+0x10</c>, <c>u16 BE nodeHash16</c>).</summary>
+    public readonly record struct UseItemOnAtlasNode(uint InventoryId, uint ItemId, ushort NodeHash16);
+
+    public static UseItemOnAtlasNode ReadUseItemOnAtlasNode(ReadOnlySpan<byte> m) =>
+        new(BinaryPrimitives.ReadUInt32BigEndian(m[2..]), BinaryPrimitives.ReadUInt32BigEndian(m[6..]),
+            BinaryPrimitives.ReadUInt16BigEndian(m[10..]));
+
+    /// <summary>C→S 0x0076 (17 bytes, write 0x141f9b0b0, caller 0x14079cb60): apply a currency type
+    /// to an Atlas node when the client has no resolved item id (<c>u32 BE typeHash</c>, <c>u32 BE inventoryId</c>, <c>u16 BE tabIndex</c>,
+    /// <c>u16 BE subIndex</c>, <c>u8 flags</c>, <c>u16 BE nodeHash16</c>).</summary>
+    public readonly record struct UseItemTypeOnAtlasNode(uint TypeHash, uint InventoryId, ushort TabIndex, ushort SubIndex,
+        byte Flags, ushort NodeHash16);
+
+    public static UseItemTypeOnAtlasNode ReadUseItemTypeOnAtlasNode(ReadOnlySpan<byte> m) =>
+        new(BinaryPrimitives.ReadUInt32BigEndian(m[2..]), BinaryPrimitives.ReadUInt32BigEndian(m[6..]),
+            BinaryPrimitives.ReadUInt16BigEndian(m[10..]), BinaryPrimitives.ReadUInt16BigEndian(m[12..]),
+            m[14], BinaryPrimitives.ReadUInt16BigEndian(m[15..]));
+
+    /// <summary>S→C 0x012a (read 0x1421ad220 / write 0x1421ad110, dispatcher case 0x51): Atlas
+    /// Vault Pass state. Enables <c>OpenAtlasPassButton</c> (<c>0x1406baef0</c>) and <c>AtlasPassRewardButton</c>
+    /// (<c>HUD+0x530</c>). Wire: <c>u16 BE mapCompletions</c>, <c>WStr passId</c> (<c>BattlePasses.dat</c>),
+    /// <c>u8 purchased</c>, <c>u8 active</c>, <c>u8 trackFlags</c>, <c>u64 LE unlockedMask</c>, <c>u64 LE claimedMask</c>,
+    /// <c>u8 hasUnclaimedRewards</c>.</summary>
+    public static byte[] AtlasVaultPass(ushort mapCompletionCount, string passId, bool purchased = false, bool active = true,
+        byte trackFlags = 0, ulong unlockedMask = 0, ulong claimedMask = 0, bool hasUnclaimedRewards = false) =>
+        new GameServer.Core.Protocol.Login.LoginWriter()
+            .U16(AtlasVaultPassId)
+            .U16(mapCompletionCount)
+            .WStr(passId)
+            .Bool(purchased)
+            .Bool(active)
+            .U8(trackFlags)
+            .RawU64(unlockedMask)
+            .RawU64(claimedMask)
+            .Bool(hasUnclaimedRewards)
+            .ToArray();
 
     public const ushort PortalsId = 0x008f;
 
@@ -177,7 +249,7 @@ public sealed record MapPortalObject(int GridX, int GridY, int DeviceIndex, byte
     {
         var w = new BlobWriter();
         w.U8(0).U8(0);                                                              // object flags, base data entry count
-        w.I32(GridX).I32(GridY).F32(Rotation).U16(0).U8(0).U8(0x02).U8(0).U8(1);    // Positioned, as the hideout doodads'
+        w.Positioned(GridX, GridY, Rotation);                                       // Positioned
         // StateMachine: standard_portal, portal, map_device_index, map_device_large; each a compact value and u8 flags.
         w.U8(4).U8(0);
         foreach (int v in new[] { 1, PortalType, DeviceIndex, 0 }) w.CompactI(v).U8(0);

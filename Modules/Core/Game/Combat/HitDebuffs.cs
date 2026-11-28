@@ -6,6 +6,22 @@ using GameServer.Core.World;
 // EnemyDebuffsTick shows the buff.
 public static partial class Game
 {
+    static void FearsomeWarriorOnMeleeKillLocked(Player player, SpawnedMonster killed, double now, int chance, Random random)
+    {
+        if (!killed.Hostile || !RandomRolls.Chance(chance, 100, random)) return;
+        const int radius = 40; // Fearsome Warrior: within four metres of the melee kill.
+        var at = killed.Walk.Position(now);
+        var nearby = new List<EntityId>();
+        player.Area.Grid.Near(at, radius, nearby);
+        foreach (var id in nearby)
+        {
+            if (!player.Area.Monsters.TryGetValue(id.Value, out var monster) || !monster.Hostile
+                || monster.Dead || monster.Life == 0 || monster.Invulnerable || Dist(monster.Walk.Position(now), at) > radius) continue;
+            monster.IntimidatedUntil = Math.Max(monster.IntimidatedUntil, now + HitDebuffSeconds);
+            monster.PresentationChanged?.Invoke();
+        }
+    }
+
     public const double HitDebuffSeconds = 4;
     public const int HitDebuffTakenPct = 10;
     // BuffDefinitions intimidated and unnerved; neither is IsRecovery, so 0x1c1 carries no values.
@@ -31,54 +47,94 @@ public static partial class Game
     /// <summary>Whether a hit intimidates and unnerves: chance_to_intimidate_on_hit_% (and attacks_intimidate_on_hit_%
     /// for an attack), chance_to_unnerve_on_hit_% (and chance_to_unnerve_on_hit_with_spells_% for a spell), and Grattus
     /// Signet's crits: spells_inflict_intimidate_on_crit, attacks_inflict_unnerve_on_crit.</summary>
-    public static (bool Intimidate, bool Unnerve) HitDebuffRolls(Func<string, int> get, bool spell, bool critical, Random random)
+    public static (bool Intimidate, bool Unnerve) HitDebuffRolls(Func<uint, int> get, bool spell, bool critical, Random random)
     {
-        bool intimidate = spell && critical && get("spells_inflict_intimidate_on_crit") != 0
-            || RandomRolls.Chance(get("chance_to_intimidate_on_hit_%") + (spell ? 0 : get("attacks_intimidate_on_hit_%")), 100, random);
-        bool unnerve = !spell && critical && get("attacks_inflict_unnerve_on_crit") != 0
-            || RandomRolls.Chance(get("chance_to_unnerve_on_hit_%") + (spell ? get("chance_to_unnerve_on_hit_with_spells_%") : 0), 100, random);
+        bool intimidate = spell && critical && get(Stat.SpellsInflictIntimidateOnCrit) != 0
+            || RandomRolls.Chance(get(Stat.ChanceToIntimidateOnHitPct) + (spell ? 0 : get(Stat.AttacksIntimidateOnHitPct)), 100, random);
+        bool unnerve = !spell && critical && get(Stat.AttacksInflictUnnerveOnCrit) != 0
+            || RandomRolls.Chance(get(Stat.ChanceToUnnerveOnHitPct) + (spell ? get(Stat.ChanceToUnnerveOnHitWithSpellsPct) : 0), 100, random);
         return (intimidate, unnerve);
     }
 
     /// <summary>Whether a hit blinds: global_chance_to_blind_on_hit_% (the Blind support's 10%), attacks_chance_to_blind_on_hit_%
     /// for an attack and %_chance_to_blind_on_critical_strike on a critical strike, one roll for their sum.</summary>
-    public static bool BlindRoll(Func<string, int> get, bool spell, bool critical, Random random) =>
-        RandomRolls.Chance(get("global_chance_to_blind_on_hit_%") + (spell ? 0 : get("attacks_chance_to_blind_on_hit_%"))
-            + (critical ? get("%_chance_to_blind_on_critical_strike") : 0), 100, random);
+    public static bool BlindRoll(Func<uint, int> get, bool spell, bool critical, Random random) =>
+        RandomRolls.Chance(get(Stat.GlobalChanceToBlindOnHitPct) + (spell ? 0 : get(Stat.AttacksChanceToBlindOnHitPct))
+            + (critical ? get(Stat.PctChanceToBlindOnCriticalStrike) : 0), 100, random);
 
     /// <summary>A Blind's duration: 4 s base (poedb Blind), with blind_duration_+%.</summary>
-    public static double BlindSeconds(Func<string, int> get) =>
-        HitDebuffSeconds * Math.Max(0, 1 + get("blind_duration_+%") / 100.0);
+    public static double BlindSeconds(Func<uint, int> get) =>
+        HitDebuffSeconds * Math.Max(0, 1 + get(Stat.BlindDurationPlusPct) / 100.0);
 
-    // A hit that landed on a living hostile monster, under the Monsters lock. <paramref name="random"/> belongs to the
-    // hit so projectile draws stay in order; callers without one use Random.Shared.
-    public static void HitDebuffsOnHitLocked(SpawnedMonster m, Func<string, int> get, bool spell, bool critical, double now,
-        Random? random = null)
+    static IReadOnlyDictionary<uint, int>? WithWeaponAilmentStats(IReadOnlyDictionary<uint, int>? skill,
+        IReadOnlyDictionary<uint, int>? weapon, bool offHand = false, IReadOnlyDictionary<uint, int>? otherWeapon = null)
     {
-        if (!m.Hostile || m.Dead || m.Life == 0) return;
-        random ??= Random.Shared;
+        if (weapon is null && otherWeapon is null) return skill;
+        int guaranteed = (weapon?.GetValueOrDefault(Stat.LocalMaimOnHit) ?? 0)
+            | (otherWeapon?.GetValueOrDefault(Stat.LocalMaimOnHit) ?? 0);
+        int chance = ActorScale.Saturate((long)(weapon?.GetValueOrDefault(Stat.LocalMaimOnHitPct) ?? 0)
+            + (otherWeapon?.GetValueOrDefault(Stat.LocalMaimOnHitPct) ?? 0));
+        int chillMs = (offHand ? weapon : otherWeapon)?.GetValueOrDefault(Stat.LocalChillOnHitMsIfInOffHand) ?? 0;
+        if (guaranteed == 0 && chance == 0 && chillMs <= 0) return skill;
+        Dictionary<uint, int> hit = skill is null ? new() : new(skill);
+        if (guaranteed != 0) hit[Stat.LocalMaimOnHit] = guaranteed;
+        if (chance != 0) hit[Stat.LocalMaimOnHitPct] = chance;
+        if (chillMs > 0) hit[Stat.LocalChillOnHitMsIfInOffHand] = chillMs;
+        return hit;
+    }
+
+    // A hit that landed on a living hostile monster, in the area's frame. <paramref name="random"/> belongs to the
+    // hit so projectile draws stay in order; others pass AreaRng(player).
+    public static void HitDebuffsOnHitLocked(SpawnedMonster m, Func<uint, int> get, bool spell, bool critical, double now,
+        Random random)
+    {
+        if (m.Hostile) ApplyContactDebuffsLocked(m, get, spell, critical, now, random);
+    }
+
+    static void ApplyContactDebuffsLocked(SpawnedMonster m, Func<uint, int> get, bool spell, bool critical, double now,
+        Random random)
+    {
+        if (m.Dead || m.Life == 0) return;
         var (intimidate, unnerve) = HitDebuffRolls(get, spell, critical, random);
-        if (intimidate) m.IntimidatedUntil = Math.Max(m.IntimidatedUntil, now + HitDebuffSeconds);
-        if (unnerve) m.UnnervedUntil = Math.Max(m.UnnervedUntil, now + HitDebuffSeconds);
-        if (RandomRolls.Chance(get("chance_to_crush_on_hit_%"), 100, random))
-            m.CrushedUntil = Math.Max(m.CrushedUntil, now + CrushSeconds);
-        TryMaimOnHitLocked(m, get("maim_on_hit_%"),
-            Math.Max(0, get("support_maimed_enemies_physical_damage_taken_+%")), now, random);
-        if (spell && RandomRolls.Chance(get("spells_chance_to_hinder_on_hit_%"), 100, random))
-            m.HinderedUntil = Math.Max(m.HinderedUntil, now + HinderSeconds);
+        if (intimidate) { m.IntimidatedUntil = Math.Max(m.IntimidatedUntil, now + HitDebuffSeconds); m.PresentationChanged?.Invoke(); }
+        if (unnerve) { m.UnnervedUntil = Math.Max(m.UnnervedUntil, now + HitDebuffSeconds); m.PresentationChanged?.Invoke(); }
+        if (RandomRolls.Chance(get(Stat.ChanceToCrushOnHitPct), 100, random))
+            { m.CrushedUntil = Math.Max(m.CrushedUntil, now + CrushSeconds); m.PresentationChanged?.Invoke(); }
+        int maim = !spell && get(Stat.LocalMaimOnHit) != 0 ? 100
+            : ActorScale.Saturate((long)get(Stat.MaimOnHitPct) + (spell ? 0 : get(Stat.LocalMaimOnHitPct)));
+        TryApplyMaimLocked(m, maim,
+            Math.Max(0, get(Stat.SupportMaimedEnemiesPhysicalDamageTakenPlusPct)), now, random);
+        if (spell && RandomRolls.Chance(get(Stat.SpellsChanceToHinderOnHitPct), 100, random))
+            ApplyHinderLocked(m, now);
+    }
+
+    static void ApplyHinderLocked(SpawnedMonster monster, double now, bool fromTotem = false)
+    {
+        if (monster.Effects[Stat.YouCannotBeHindered] != 0 || monster.Effects[Stat.ImmuneToHinder] != 0) return;
+        if (fromTotem) monster.TotemHinderedUntil = Math.Max(monster.TotemHinderedUntil, now + HinderSeconds);
+        else monster.HinderedUntil = Math.Max(monster.HinderedUntil, now + HinderSeconds);
+        monster.PresentationChanged?.Invoke();
     }
 
     /// <summary>The shared Maim application for a surviving hostile hit. RandomRolls.Chance returns false without drawing
     /// when the chance is at most zero, and true without drawing when it is at least the scale.</summary>
-    public static bool TryMaimOnHitLocked(SpawnedMonster m, int chance, int physicalTaken, double now, Random random)
+    public static bool TryMaimOnHitLocked(SpawnedMonster m, int chance, int physicalTaken, double now, Random random) =>
+        m.Hostile && TryApplyMaimLocked(m, chance, physicalTaken, now, random);
+
+    /// <summary>Whether the player avoids an incoming Maim (immune_to_maim or Garukhan's avoid_maim_%_chance).</summary>
+    public static bool PlayerAvoidsMaim(Func<uint, int> get, Random random) =>
+        get(Stat.ImmuneToMaim) != 0 || RandomRolls.Chance(get(Stat.AvoidMaimPctChance), 100, random);
+
+    static bool TryApplyMaimLocked(SpawnedMonster m, int chance, int physicalTaken, double now, Random random)
     {
-        if (!m.Hostile || m.Dead || m.Life == 0) return false;
-        if (m.Effects["immune_to_maim"] != 0 || RandomRolls.Chance(m.Effects["avoid_maim_%_chance"], 100, random))
+        if (m.Dead || m.Life == 0) return false;
+        if (m.Effects[Stat.ImmuneToMaim] != 0 || RandomRolls.Chance(m.Effects[Stat.AvoidMaimPctChance], 100, random))
             return false;
         if (!RandomRolls.Chance(chance, 100, random)) return false;
         // Settle elapsed bleed damage at its Rupture deadlines using the target's previous Maim.
         if (physicalTaken > 0 && m.Bleeds.Burning) SettleBleeding(m, now);
         m.MaimedUntil = Math.Max(m.MaimedUntil, now + MaimSeconds);
+        m.PresentationChanged?.Invoke();
         physicalTaken = Math.Max(0, physicalTaken);
         if (physicalTaken > 0 && (physicalTaken >= m.MaimedPhysicalTakenPct || m.MaimedPhysicalTakenUntil <= now))
         {
@@ -90,7 +146,37 @@ public static partial class Game
 
     /// <summary>Whether a timed movement debuff is running, so an otherwise idle monster still needs its walk factor
     /// recomputed (the ailment-idle skip must not starve Maim, Hinder or Covered in Ash).</summary>
-    internal static bool TimedWalkDebuff(double now, SpawnedMonster m) => m.MaimedUntil > now || m.HinderedUntil > now || m.CoveredInAshUntil > now;
+    const ushort DebilitateBuffRow = 1583;
+    const int DebilitateDamagePct = -10, DebilitateMovementPct = -20;
+    static readonly IReadOnlyDictionary<uint, int> DebilitateStats = new Dictionary<uint, int>
+    {
+        [Stat.DebilitateDamagePlusPctFinal] = DebilitateDamagePct,
+        [Stat.DebilitateMovementSpeedPlusPctFinal] = DebilitateMovementPct,
+    };
+
+    static void ApplyDebilitateLocked(Player player, uint id, SpawnedMonster monster, double now, double seconds)
+    {
+        double until = now + seconds;
+        if (until <= monster.DebilitatedUntil) return;
+        if (monster.DebilitateSource != 0)
+            player.Area.Buffs.Clear(id, DebilitateBuffRow, monster.DebilitateSource);
+        monster.DebilitateSource = player.Id;
+        monster.DebilitatedUntil = until;
+        player.Area.Buffs.Set(id, BuffRows.Spec(DebilitateBuffRow, player.Id, DebilitateStats, seconds));
+        monster.PresentationChanged?.Invoke();
+    }
+
+    static void StepDebilitateLocked(Player player, uint id, SpawnedMonster monster, double now)
+    {
+        if (monster.DebilitateSource == 0 || monster.Hostile && !monster.Dead && monster.Life > 0
+            && now < monster.DebilitatedUntil) return;
+        player.Area.Buffs.Clear(id, DebilitateBuffRow, monster.DebilitateSource);
+        monster.DebilitateSource = 0;
+        monster.DebilitatedUntil = double.NegativeInfinity;
+    }
+
+    internal static bool TimedWalkDebuff(double now, SpawnedMonster m) => m.MaimedUntil > now || m.HinderedUntil > now
+        || m.TotemHinderedUntil > now || m.CoveredInAshUntil > now || m.DebilitatedUntil > now;
 
     /// <summary>The increased fire damage Covered in Ash applies at <paramref name="now"/> (20% while active, 0 otherwise).</summary>
     public static int CoveredInAshFireTaken(SpawnedMonster m, double now) => m.CoveredInAshUntil > now ? CoveredInAshFireTakenPct : 0;
@@ -118,39 +204,63 @@ public static partial class Game
     /// inflicts its own; inflict_all_exposure_on_hit, base_inflict_{element}_exposure_on_hit_%_chance and, for a hit with
     /// that damage, chance_to_inflict_{element}_exposure_on_hit_with_{element}_damage_% inflict the default -10%. The
     /// stronger one counts (<see cref="InflictedExposure"/>).</summary>
-    public static int ExposureRoll(Func<string, int> get, DamageType type, bool withType, Random random)
+    public static int ExposureRoll(Func<uint, int> get, DamageType type, bool withType, Random random) =>
+        ExposureRoll(get, type, withType, random, 0);
+
+    static int ExposureRoll(Func<uint, int> get, DamageType type, bool withType, Random random, int skillChance)
     {
         string e = type.ToString().ToLowerInvariant();
-        bool rolled = get("inflict_all_exposure_on_hit") != 0 || RandomRolls.Chance(get($"base_inflict_{e}_exposure_on_hit_%_chance")
-            + (withType ? get($"chance_to_inflict_{e}_exposure_on_hit_with_{e}_damage_%") : 0), 100, random);
-        int magnitude = Math.Min(rolled ? DefaultExposure : 0, get($"{e}_exposure_on_hit_magnitude"));
+        int chance = ActorScale.Saturate((long)get(Stat.Of($"base_inflict_{e}_exposure_on_hit_%_chance")) + skillChance
+            + (withType ? get(Stat.Of($"chance_to_inflict_{e}_exposure_on_hit_with_{e}_damage_%")) : 0));
+        bool rolled = get(Stat.InflictAllExposureOnHit) != 0 || RandomRolls.Chance(chance, 100, random);
+        int magnitude = Math.Min(rolled ? DefaultExposure : 0, get(Stat.Of($"{e}_exposure_on_hit_magnitude")));
         return magnitude >= 0 ? 0 : InflictedExposure(get, type, magnitude);
     }
 
     /// <summary>The player's Exposure of this base magnitude as he inflicts it: plus the extra stats, at least
     /// exposure_you_inflict_has_minimum_resistance_%, none with cannot_inflict_exposure.</summary>
-    public static int InflictedExposure(Func<string, int> get, DamageType type, int magnitude)
+    public static int InflictedExposure(Func<uint, int> get, DamageType type, int magnitude)
     {
-        if (get("cannot_inflict_exposure") != 0) return 0;
+        if (get(Stat.CannotInflictExposure) != 0) return 0;
         string e = type.ToString().ToLowerInvariant();
-        magnitude += get($"{e}_exposure_you_inflict_applies_extra_{e}_resistance_+%")
-            + get("exposure_you_inflict_applies_extra_%_to_affected_resistance");
-        int minimum = get("exposure_you_inflict_has_minimum_resistance_%");
+        magnitude += get(Stat.Of($"{e}_exposure_you_inflict_applies_extra_{e}_resistance_+%"))
+            + get(Stat.ExposureYouInflictAppliesExtraPctToAffectedResistance);
+        int minimum = get(Stat.ExposureYouInflictHasMinimumResistancePct);
         return Math.Min(0, minimum < 0 ? Math.Min(magnitude, minimum) : magnitude);
     }
 
-    // A hit that landed on a living monster, under the Monsters lock: each element's Exposure for 4 s, a later one of the
+    // A hit that landed on a living monster, in the area's frame: each element's Exposure for 4 s, a later one of the
     // same magnitude restarting it. Then Elemental Equilibrium (poedb: "Hits that deal Elemental Damage remove Exposure to
     // those Elements and inflict Exposure to other Elements"), after the hit's own Exposure as in PoB, for 4 s too:
     // Exposure's default duration, as the keystone names none.
-    public static void ExposureOnHitLocked(SpawnedMonster m, Func<string, int> get, DamagePacket mitigated, double now, Random random)
+    public static void ExposureOnHitLocked(SpawnedMonster m, Func<uint, int> get, DamagePacket mitigated, double now, Random random) =>
+        ExposureOnHitLocked(m, get, mitigated, now, random, null);
+
+    static void ExposureOnHitLocked(SpawnedMonster m, Func<uint, int> get, DamagePacket mitigated, double now, Random random,
+        int? dominantElement, (int Fire, int Cold, int Lightning) skill = default)
     {
-        if (m.Mods.Effects["immune_to_exposure"] > 0) return;
+        if (m.Effects[Stat.ImmuneToExposure] > 0) return;
         for (int i = 0; i < ExposureTypes.Length; i++)
-            if (ExposureRoll(get, ExposureTypes[i], mitigated[ExposureTypes[i]].Max > 0, random) is < 0 and var magnitude)
+        {
+            var type = ExposureTypes[i];
+            int chance = type switch { DamageType.Fire => skill.Fire, DamageType.Cold => skill.Cold, _ => skill.Lightning };
+            if (ExposureRoll(get, type, mitigated[type].Max > 0, random, chance) is < 0 and var magnitude)
                 Expose(m, i, magnitude, now);
-        if (get("keystone_elemental_equilibrium") == 0 || !ExposureTypes.Any(t => mitigated[t].Max > 0)) return;
-        double effect = Math.Max(0, 1 + get("elemental_equilibrium_effect_+%") / 100.0);
+        }
+        int strongestExposure = get(Stat.PurgeExposeResistPctMatchingHighestElementDamage);
+        if (strongestExposure < 0)
+        {
+            int index = dominantElement ?? HighestElementalDamageTaken(m, mitigated, now);
+            if (index >= 0 && InflictedExposure(get, ExposureTypes[index], strongestExposure) is < 0 and var magnitude)
+            {
+                int basis = get(Stat.BaseSecondarySkillEffectDuration);
+                double seconds = basis > 0 ? SkillDurationModifiers.Seconds(basis, get, _ => 0, SkillDurationModifiers.Kinds.Secondary)
+                    : ExposureSeconds;
+                if (seconds > 0) Expose(m, index, magnitude, now, seconds);
+            }
+        }
+        if (get(Stat.KeystoneElementalEquilibrium) == 0 || !ExposureTypes.Any(t => mitigated[t].Max > 0)) return;
+        double effect = Math.Max(0, 1 + get(Stat.ElementalEquilibriumEffectPlusPct) / 100.0);
         for (int i = 0; i < ExposureTypes.Length; i++)
         {
             var type = ExposureTypes[i];
@@ -164,22 +274,40 @@ public static partial class Game
         }
     }
 
-    static void Expose(SpawnedMonster m, int i, int magnitude, double now)
+    // Incoming hit effects such as Covered in Ash multiply the individual elemental shares. Critical strikes and
+    // suppression scale every share equally, so their common factor cannot change the selected element.
+    static int HighestElementalDamageTaken(SpawnedMonster m, DamagePacket mitigated, double now)
+    {
+        int index = -1;
+        double largest = 0;
+        var effects = m.Effects;
+        for (int i = 0; i < ExposureTypes.Length; i++)
+        {
+            DamageType type = ExposureTypes[i];
+            double amount = mitigated[type].Max * (100 + ElementalHitTakenPercent(effects, m, type, now));
+            if (amount <= largest) continue;
+            largest = amount;
+            index = i;
+        }
+        return index;
+    }
+
+    static void Expose(SpawnedMonster m, int i, int magnitude, double now, double seconds = ExposureSeconds)
     {
         var key = (ExposureTypes[i], magnitude);
-        double until = now + ExposureSeconds;
+        double until = now + seconds;
         m.Exposures[key] = Math.Max(m.Exposures.GetValueOrDefault(key, double.NegativeInfinity), until);
-        m.ExposureUntil[i] = Math.Max(m.ExposureUntil[i], until);
+        { m.ExposureUntil[i] = Math.Max(m.ExposureUntil[i], until); m.PresentationChanged?.Invoke(); }
     }
 
     /// <summary>The resistance its Exposure of this type applies at <paramref name="now"/>: the highest running one, 0
     /// without a time.</summary>
     public static int MonsterExposure(SpawnedMonster m, DamageType type, double now)
     {
-        int strongest = 0;
+        int strongest = type == DamageType.Fire ? Math.Min(PyroclastExposure(m, now), NearbyFireExposureOn(m)) : 0;
         foreach (var ((t, magnitude), until) in m.Exposures)
             if (t == type && until > now) strongest = Math.Min(strongest, magnitude);
-        return strongest;
+        return strongest != 0 && m.Effects[Stat.ImmuneToExposure] != 0 ? 0 : strongest;
     }
 
     // Its Exposure of this type ended (EnemyDebuffsTick: it ran out, or it or the player died).
@@ -196,47 +324,89 @@ public static partial class Game
     public const int WitheredMaxStacks = 15;
     public const ushort WitheredBuffRow = 506;
 
-    public static double WitherDurationSeconds(double baseSeconds, Func<string, int> get) =>
-        baseSeconds / Math.Max(0.01, 1 + get("wither_expire_speed_+%") / 100.0);
+    public static double WitherDurationSeconds(double baseSeconds, Func<uint, int> get) =>
+        baseSeconds / Math.Max(0.01, 1 + get(Stat.WitherExpireSpeedPlusPct) / 100.0);
 
     /// <summary>How long a hit withers for, 0 for not: one roll for withered_on_hit_for_2_seconds_%_chance and Withering
     /// Touch's withered_on_hit_chance_%, for its support_withered_base_duration_ms or else 2 s, expiring slower by
     /// wither_expire_speed_+% (the Eldritch gloves' "Withered you Inflict expires X% slower").</summary>
-    public static double WitherRoll(Func<string, int> get, Random random)
+    public static double WitherRoll(Func<uint, int> get, Random random)
     {
-        if (!RandomRolls.Chance(get("withered_on_hit_for_2_seconds_%_chance") + get("withered_on_hit_chance_%"), 100, random)) return 0;
-        double seconds = get("support_withered_base_duration_ms") is > 0 and var ms ? ms / 1000.0 : 2;
+        if (!RandomRolls.Chance(get(Stat.WitheredOnHitFor2SecondsPctChance) + get(Stat.WitheredOnHitChancePct), 100, random)) return 0;
+        double seconds = get(Stat.SupportWitheredBaseDurationMs) is > 0 and var ms ? ms / 1000.0 : 2;
         return WitherDurationSeconds(seconds, get);
     }
 
-    // A hit that landed on a living monster, under the Monsters lock: one more Withered stack, with withered_effect_+%.
-    public static void WitherOnHitLocked(SpawnedMonster m, Func<string, int> get, double now, Random random)
+    // A hit that landed on a living monster, in the area's frame: one more Withered stack, with withered_effect_+%.
+    public static void WitherOnHitLocked(SpawnedMonster m, Func<uint, int> get, double now, Random random) =>
+        WitherOnHitLocked(m, get, now, random, null);
+
+    public static void WitherOnHitLocked(SpawnedMonster m, Func<uint, int> get, double now, Random random, uint? source)
     {
-        if (m.Mods.Effects["immune_to_wither"] > 0 || WitherRoll(get, random) is not (> 0 and var seconds)) return;
-        ApplyWitherStacksLocked(m, 1, seconds, get, now);
+        if (m.Mods.Effects[Stat.ImmuneToWither] > 0 || WitherRoll(get, random) is not (> 0 and var seconds)) return;
+        ApplyWitherStacksLocked(m, 1, seconds, get, now, source);
     }
 
     // Adds <paramref name="stacks"/> Withered stacks with already-scaled duration <paramref name="seconds"/>
     // (capped at WitheredMaxStacks = 15, replacing the earliest-ending stack).
-    public static void ApplyWitherStacksLocked(SpawnedMonster m, int stacks, double seconds, Func<string, int> get, double now)
+    public static void ApplyWitherStacksLocked(SpawnedMonster m, int stacks, double seconds, Func<uint, int> get, double now) =>
+        ApplyWitherStacksLocked(m, stacks, seconds, get, now, null);
+
+    public static void ApplyWitherStacksLocked(SpawnedMonster m, int stacks, double seconds, Func<uint, int> get, double now, uint? source)
     {
-        if (stacks <= 0 || seconds <= 0 || m.Mods.Effects["immune_to_wither"] > 0) return;
-        double pct = WitheredPct * Math.Max(0, 1 + get("withered_effect_+%") / 100.0);
+        if (stacks <= 0 || seconds <= 0 || m.Mods.Effects[Stat.ImmuneToWither] > 0) return;
+        double pct = WitheredPct * Math.Max(0, 1 + get(Stat.WitheredEffectPlusPct) / 100.0);
         m.Withered.RemoveAll(s => s.Until <= now);
         for (int i = 0; i < stacks; i++)
         {
             if (m.Withered.Count >= WitheredMaxStacks) m.Withered.Remove(m.Withered.MinBy(s => s.Until));
-            m.Withered.Add((now + seconds, pct));
+            m.Withered.Add((now + seconds, pct, source));
         }
+        m.PresentationChanged?.Invoke();
     }
 
-    /// <summary>The increased chaos damage its running Withered stacks give at <paramref name="now"/>, 0 without a time.</summary>
-    public static double WitheredTaken(SpawnedMonster m, double now)
+    /// <summary>The increased chaos damage from active Withered stacks at <paramref name="now"/>.</summary>
+    public static double WitheredTaken(SpawnedMonster m, double now) => ReadWithered(m, now).Taken;
+
+    static int WitheredElementalHitTaken(SpawnedMonster m, uint source, double now, IReadOnlyDictionary<uint, int> stats) =>
+        WitheredElementalHitTaken(m, source, now,
+            stats.GetValueOrDefault(Stat.EnemiesWitheredByYouTakePlusPctIncreasedElementalDamageFromYourHits));
+
+    static int WitheredElementalHitTaken(SpawnedMonster m, uint source, double now, int perStack)
     {
-        double taken = 0;
-        foreach (var (until, pct) in m.Withered)
-            if (until > now) taken += pct;
-        return taken;
+        if (perStack == 0 || m.Mods.Effects[Stat.ImmuneToWither] > 0) return 0;
+        return ActorScale.Saturate((long)perStack * ReadWithered(m, now, source).Own);
+    }
+
+    // A Withering pod contributes once while an enemy is in its radius. It shares the timed stacks' cap, and
+    // leaving removes that pod immediately without changing any of the Withered stacks from hits or other skills.
+    static (int Count, double Taken, double Until, double DisplayPct, int Own) ReadWithered(SpawnedMonster m, double now,
+        uint? source = null)
+    {
+        int count = 0, own = 0;
+        double taken = 0, latest = 0, display = 0;
+        foreach (var (until, pct, owner) in m.Withered)
+        {
+            if (until <= now) continue;
+            count++;
+            if (source is uint id && owner == id) own++;
+            taken += pct;
+            latest = Math.Max(latest, until);
+            display = pct;
+        }
+        if (count < WitheredMaxStacks && ToxicVines.TryGetValue(m, out var pods) && m.Mods.Effects[Stat.ImmuneToWither] == 0)
+            lock (pods)
+                foreach (var pod in pods)
+                {
+                    if (pod.Withered is not double pct || pod.Until <= now) continue;
+                    count++;
+                    if (source is uint id && pod.Source == id) own++;
+                    taken += pct;
+                    latest = Math.Max(latest, pod.Until);
+                    display = pct;
+                    if (count == WitheredMaxStacks) break;
+                }
+        return (count, taken, latest, display, own);
     }
 
     /// <summary>The increased damage a hit takes from them at <paramref name="now"/>: Intimidate's on an attack, Unnerve's

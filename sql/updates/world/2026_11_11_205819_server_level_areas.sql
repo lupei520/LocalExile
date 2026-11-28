@@ -1,5 +1,5 @@
 -- The areas the Gateway generates itself, and the seed played in place of seed 1 where the client cannot build
--- seed 1 (from F:/LocalExile-RE-Database/scripts/re/levelgen/gate-baseline.json at the time of this update).
+-- seed 1 (from scripts/re/levelgen/gate-baseline.json at the time of this update).
 INSERT INTO server_level_areas (area_id, generated, seed_in_place_of_one) VALUES
 ('1_1_1', 1, NULL),
 ('1_1_11_1', 1, NULL),

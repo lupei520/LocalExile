@@ -10,10 +10,10 @@ public sealed class FortificationState
     public const int BaseMaximum = 20;
     public const double BaseDurationSeconds = 6;
     public const double HitGainIntervalSeconds = .1;
-    public const string MaximumStat = "base_max_fortification";
-    public const string DurationStat = "fortify_duration_+%";
-    public const string LifeRegenPerStack = "life_regeneration_per_minute_%_per_fortification";
-    public const string AttackSpeedPerStack = "attack_speed_+%_per_fortification";
+    public const uint MaximumStat = Stat.BaseMaxFortification;
+    public const uint DurationStat = Stat.FortifyDurationPlusPct;
+    public const uint LifeRegenPerStack = Stat.LifeRegenerationPerMinutePctPerFortification;
+    public const uint AttackSpeedPerStack = Stat.AttackSpeedPlusPctPerFortification;
 
     readonly List<Grant> grants = [];
     public double ExpiryRate { get; private set; } = 1;
@@ -44,20 +44,22 @@ public sealed class FortificationState
     public static int Maximum(int addedMaximum) =>
         (int)Math.Clamp((long)BaseMaximum + addedMaximum, 0, int.MaxValue);
 
-    public Value Read(double now, int addedMaximum = 0)
+    public Value Read(double now, int addedMaximum = 0, int additiveFloor = 0, int minimumOverride = 0)
     {
         Advance(now);
-        long uncapped = 0;
+        long grantsCount = 0;
         double? nextExpiry = null, latestExpiry = null;
         foreach (var grant in grants)
         {
-            uncapped += grant.Count;
+            grantsCount += grant.Count;
             nextExpiry = nextExpiry is null ? grant.ExpiresAt : Math.Min(nextExpiry.Value, grant.ExpiresAt);
             latestExpiry = latestExpiry is null ? grant.ExpiresAt : Math.Max(latestExpiry.Value, grant.ExpiresAt);
         }
         int maximum = Maximum(addedMaximum);
         activeMaximum = maximum;
-        return new((int)Math.Min(uncapped, maximum), uncapped, maximum, nextExpiry)
+        long uncapped = grantsCount + Math.Max(0, additiveFloor);
+        int current = (int)Math.Clamp(Math.Max(Math.Min(uncapped, maximum), minimumOverride), 0, int.MaxValue);
+        return new(current, Math.Max(uncapped, minimumOverride), Math.Max(maximum, minimumOverride), nextExpiry)
         {
             LatestExpiry = latestExpiry,
         };
@@ -122,7 +124,9 @@ public sealed class FortificationState
 
     void Advance(double now)
     {
-        if (!double.IsFinite(now) || now < 0 || now < lastTime) throw new ArgumentOutOfRangeException(nameof(now));
+        if (!double.IsFinite(now) || now < 0) throw new ArgumentOutOfRangeException(nameof(now));
+        // The projectile runtime's time can run a little ahead of the area's frame time: an earlier read is no time passing.
+        now = Math.Max(now, lastTime);
         if (double.IsFinite(lastTime))
         {
             double from = lastTime;

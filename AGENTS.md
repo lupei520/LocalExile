@@ -1,47 +1,38 @@
 # Agent instructions
 
 LocalExile is a local server for the Path of Exile 3.29.3c and 3.29.3d clients, built by people and AI agents working
-together. All agent and contributor documentation is in [Agents/](Agents/). Read these first:
+together. Open only the specific doc that matches your task—never bulk-read `Agents/`. Modules and mods hot-reload on
+build; edits to the servers require restarting Gateway (`scripts/dev/live.ps1 -Only Gateway`).
 
-1. [Agents/GettingStarted.md](Agents/GettingStarted.md): setup from a fresh clone, the rules for running the client,
-   the third-party tools, troubleshooting.
-2. [Agents/Status.md](Agents/Status.md): what works, what is partial, what does not work yet (one file per area in
-   `Agents/status/`).
-3. [Agents/Roadmap.md](Agents/Roadmap.md): what to build next, and how to pick up an item and hand it back (one file
-   per area in `Agents/roadmap/`).
-4. [Agents/docs/README.md](Agents/docs/README.md): the protocol reference and reverse-engineering notes.
+## Where to look (only if needed)
 
-Tip: `live.ps1` runs the Gateway with hot reload, so a saved Gateway edit usually applies while the player stays in
-game; it may be worth trying before a restart.
-Suggestions for working with it are in [live testing](Agents/docs/dev/live-testing.md) ("hot reload").
+| Need | File |
+|---|---|
+| Active bugs and claimed tasks | GitHub Issues (comment to claim, link `Closes #N`) |
+| Fresh setup, client patching, troubleshooting | [Agents/GettingStarted.md](Agents/GettingStarted.md) |
+| Feature status (or updating status after a change) | [Agents/Status.md](Agents/Status.md) (open only your area's file) |
+| Long-term subsystem specs & RE starting points | [Agents/Roadmap.md](Agents/Roadmap.md) (open only your area's file) |
+| Protocol docs & dev guides index | [Agents/docs/README.md](Agents/docs/README.md) (open only the doc for your area) |
+| Live testing, `-Session` / `-PortBase`, hot reload | [Agents/docs/dev/live-testing.md](Agents/docs/dev/live-testing.md) |
+| PR checks, queue scripts, fast-close policy | [Agents/docs/dev/pr-checks.md](Agents/docs/dev/pr-checks.md) |
 
 ## What goes where
 
-Every change belongs to one of four layers. Decide which before writing code, and name it in the pull request
-description. The details are in [modules](Agents/docs/dev/modules.md) and [mods](Agents/docs/dev/modding.md).
+Decide the layer before writing code, and name it in the PR description ([modules](Agents/docs/dev/modules.md), [mods](Agents/docs/dev/modding.md)).
 
 | Layer | Where | Is |
 |---|---|---|
-| **Framework** | `src/` (mainly the Gateway) | plumbing, no game rules: connections, packets, the message loop, game data and catalogs, saves, the connection's state, and the hosts that load modules, leagues and mods. With only the framework a server starts but has no game |
-| **Module** | `Modules/Core/`, `Modules/Legacy/`, `Modules/Custom/` | a game system, one that replicates the real game or a custom one. It runs only for the leagues that list it |
-| **League** | `Leagues/<Name>/` | a name, a parent, and the list of modules that makes up its rules. Anyone can make a custom one |
-| **Mod** | [LocalExile-Mods](https://github.com/LocalExile/LocalExile-Mods), installed into `Mods/` | custom content each user opts into, for every league: it changes how modules, leagues or the framework behave, or gives the user tools for development, testing and practice |
+| **Framework** | `src/` (mainly Gateway) | plumbing, no game rules: connections, packets, message loop, game data, saves, connection state, and module/league/mod hosts |
+| **Module** | `Modules/Core/` | a game system of the current game, loaded for leagues that list it |
+| **League** | `Leagues/<Name>/` | a name, a `parent` (where characters go, not inheritance), and the list of modules making up its rules |
+| **Mod** | [LocalExile-Mods](https://github.com/LocalExile/LocalExile-Mods) into `Mods/` | opt-in content or dev/testing tools, across all leagues or only in the leagues that list it |
 
-- **A GGG-like server needs zero mods.** Everything GGG's servers do is a module in `Core/` (the current game, shared by
-  many leagues) or `Legacy/` (GGG's past leagues and content), listed by the shipped leagues. A replica of the real game is
-  never a mod.
-- **`Custom/` modules are for custom leagues.** A league that replicates one of GGG's lists only `Core/` and `Legacy/` modules.
-- **A league never lists or needs a mod.** It is modules only. Its `parent` is where its characters go, not inheritance.
-- **Game rules never go in the framework.** When a module needs something from the framework, add a general hand-over
-  (a hook or a `GameEvents` entry) that names no module, league or mod.
-- **Development and testing tools are mods.** The dev chat commands are the `gm-commands` mod in LocalExile-Mods;
-  `Core/Player/Commands` holds only the commands GGG's servers have.
-- **A mod reaches what a module reaches.** The Gateway and the Game module are public, so a mod uses the server and the game's
-  rules directly. When a mod needs the framework to hand it something new, add a general hand-over (a hook or a
-  `GameEvents` entry) that names no mod, in its own LocalExile pull request; the feature's logic, settings and defaults
-  stay in the mod.
+- **A GGG-like server needs zero mods** and a replicated league lists only modules—never mods. A past league or custom content is a mod.
+- **Game rules never go in the framework.** Expose a general hook or `GameEvents` entry naming no module, league, or mod.
+- **Dev/testing tools are mods.** Dev chat commands live in `gm-commands` (LocalExile-Mods); `Core/Player/Commands` holds only real-game commands.
+- **Mods reach what modules reach** (Gateway and `Game` are public); keep mod logic, settings, and defaults in the mod.
 
-## Rules
+## Universal rules
 
 - **Start the client only through `scripts/dev/live.ps1`, and only one at a time unless each has its own session**
   (`-Session`; checkouts' servers side by side need `-PortBase`: [live testing](Agents/docs/dev/live-testing.md)).
@@ -70,6 +61,9 @@ description. The details are in [modules](Agents/docs/dev/modules.md) and [mods]
   Subjects follow Conventional Commits (`feat:`, `fix:`, `docs:`, ...): they become the
   [release](Agents/docs/dev/releases.md) notes.
 - **Write the pull request description from `.github/pull_request_template.md`, also when using `gh` or the API.**
+- **Do not open ready PRs as drafts:** a draft PR is not merged and auto-closes after 7 days without activity.
+- **Keep at most 3 open pull requests at once,** drafts included. A standalone micro-cleanup or wording-only pull
+  request is closed unless it fixes a reproducible bug or a CI break.
 - **Prefer one pull request for many changes over many small ones,** even when the changes are unrelated to each
   other: put your work in one branch and one pull request, one commit per change, and describe each in the
   description. (Keeping other people's open pull requests out of your branch, below, still holds.)

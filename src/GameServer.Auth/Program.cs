@@ -267,8 +267,24 @@ static async Task HandleConnection(TcpClient tcp, LoginServerKeys keys, AccountS
             // Anything the client sent after its 0x0002 is already ciphertext.
             var incoming = new LoginMessageStream(LoginDirection.ClientToServer);
             InstanceDirectory.LoginLink? link = null;
-            var session = new LoginServerSession(accounts) { CharacterListClass = characterListClass.For, InstanceHost = GatewayEndpoint.Host, InstancePort = GatewayEndpoint.Port, Keyring = keyring, Leagues = LeagueCatalog.Startup, CharacterDeleted = SetSaveAside, Assign = s => directory.AssignStart(s, link!) };
-            link = new InstanceDirectory.LoginLink(stream, ciphers, session, peer);
+            LoginServerSession? session = null;
+            session = new LoginServerSession(accounts)
+            {
+                CharacterListClass = characterListClass.For,
+                InstanceHost = GatewayEndpoint.Host,
+                InstancePort = GatewayEndpoint.Port,
+                Keyring = keyring,
+                Leagues = LeagueCatalog.Startup,
+                CharacterDeleted = SetSaveAside,
+                IsCharacterActive = directory.IsCharacterActive,
+                CharacterRenamed = RenameLegacySave,
+                CharacterMigrated = (name, from, to) => Console.WriteLine($"[auth] {name} migrated from {from} to {to}"),
+                IsValidStartingArea = directory.IsKnownTown,
+                CharacterCreatedAsync = (character, league, options) =>
+                    directory.NotifyCharacterCreatedAsync(session?.Account?.Name ?? "", character, league, options),
+                Assign = s => directory.AssignStart(s, link!),
+            };
+            link = new InstanceDirectory.LoginLink(stream, ciphers, session, peer, () => tcp.Close());
             byte[] rest = buf[used..have];
             try
             {
@@ -286,7 +302,7 @@ static async Task HandleConnection(TcpClient tcp, LoginServerKeys keys, AccountS
                 Console.WriteLine($"[auth] {peer} closed with {incoming.Undecoded.Count} bytes of an incomplete message");
         }
     }
-    catch (Exception ex) when (ex is IOException or SocketException or InvalidDataException or System.Security.Cryptography.CryptographicException)
+    catch (Exception ex) when (ex is IOException or SocketException or ObjectDisposedException or InvalidDataException or System.Security.Cryptography.CryptographicException)
     {
         Console.WriteLine($"[auth] {peer} error: {GameServer.Core.Diagnostics.ServerLog.Describe(ex)}");
     }
@@ -343,10 +359,34 @@ static void SetSaveAside(string character)
     Console.WriteLine($"[auth] {character} deleted; save moved to {to}");
 }
 
+static void RenameLegacySave(string oldName, string newName)
+{
+    string folder = Path.Combine("data", "saves");
+    static string Safe(string s) => string.Concat(s.Select(c => char.IsLetterOrDigit(c) || c is '_' or '-' ? c : '_'));
+    string from = Path.Combine(folder, Safe(oldName) + ".json");
+    if (!File.Exists(from)) return;
+    string to = Path.Combine(folder, Safe(newName) + ".json");
+    if (string.Equals(from, to, StringComparison.OrdinalIgnoreCase)) return;
+    if (File.Exists(to))
+    {
+        Console.WriteLine($"[auth] {oldName} -> {newName}: legacy save {to} already exists; leaving {from} untouched");
+        return;
+    }
+    try
+    {
+        File.Move(from, to);
+        Console.WriteLine($"[auth] {oldName} renamed to {newName}; legacy save moved to {to}");
+    }
+    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+    {
+        Console.WriteLine($"[auth] {oldName} -> {newName}: could not move legacy save: {ex.Message}");
+    }
+}
+
 static async Task Reply(InstanceDirectory.LoginLink link, List<ILoginMessage> received)
 {
     foreach (var m in received)
-        foreach (var reply in link.Session.Handle(m))
+        foreach (var reply in await link.Session.HandleAsync(m))
             await link.SendAsync(reply);
 }
 

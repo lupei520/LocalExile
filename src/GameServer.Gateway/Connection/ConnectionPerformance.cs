@@ -156,7 +156,7 @@ public sealed class ConnectionPerformance
         totals.Append(' ').Append(RuntimeSummary(before));
         long builds = Interlocked.Exchange(ref statBuilds, 0), buildTicks = Interlocked.Exchange(ref statBuildTicks, 0);
         double interval = Stopwatch.GetElapsedTime(before, now).TotalSeconds;
-        totals.Append($" stat-builds={builds / Math.Max(.001, interval):0}/s={buildTicks * 100.0 / Stopwatch.Frequency / Math.Max(.001, interval):0}%cpu");
+        totals.Append(FormattableString.Invariant($" stat-builds={builds / Math.Max(.001, interval):0.00}/s={buildTicks * 100.0 / Stopwatch.Frequency / Math.Max(.001, interval):0.00}%cpu"));
         totals.Append($" bytes-out={Interlocked.Exchange(ref bytesOut, 0) / 1024.0 / Math.Max(.001, interval):0}KB/s");
         // The first interval of a connection carries one-time work (the first stat build, the first use of a skill).
         if (Interlocked.Exchange(ref reported, 1) == 0) totals.Append(" first-interval");
@@ -339,7 +339,7 @@ public sealed class ConnectionPerformance
     readonly Dictionary<ushort, (long Count, long Ticks, long Bytes)> sends = [];
     readonly Dictionary<string, (long Count, long Ticks)> emptySends = [];
 
-    /// <summary>A sync send whose builder published nothing (it took the gate and the Monsters lock to find that out).
+    /// <summary>A sync send whose builder published nothing (it took the gate and the area's frame to find that out).
     /// Temporary lag instrumentation.</summary>
     public void EmptySend(string caller, long ticks)
     {

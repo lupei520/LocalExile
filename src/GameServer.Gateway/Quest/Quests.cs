@@ -32,6 +32,13 @@ using GameServer.Core;
 /// </summary>
 public static partial class Quests
 {
+    /// <summary>Fills this type's game data at startup (the world loader, before the Gateway listens).</summary>
+    public static void LoadGameData()
+    {
+        TableRows = LoadTableRows();
+        Tutorials = LoadTutorials();
+    }
+
     /// <summary>A rule of a quest's table. Area and object/variety Ids are WorldAreas, MonsterVarieties, NPCs, Chests or
     /// .ot type Ids, as the data names them.</summary>
     public abstract record Rule;
@@ -119,6 +126,10 @@ public static partial class Quests
         /// <summary>Another room or tile object whose place the NPC takes, for an NPC no room line places (Lady Dialla on
         /// the tower top appears at Dominus' DeathPortalLocator).</summary>
         public string? AtObject { get; init; }
+        /// <summary>League quest flag id whose presence hides this NPC (optional, checked alongside <see cref="GoneWith"/>).</summary>
+        public int? GoneWithLeagueFlag { get; init; }
+        /// <summary>League quest flag id required for this NPC to appear (optional, checked alongside <see cref="ShownBy"/>).</summary>
+        public int? ShownByLeagueFlag { get; init; }
     }
     /// <summary>An object type that exists only from <see cref="From"/> and/or until <see cref="Until"/> is set: its .ot
     /// BaseEvents <c>serialisation_start_flag</c> / <c>serialisation_stop_flag</c> (Lilly on the Cathedral Rooftop after
@@ -241,8 +252,13 @@ public static partial class Quests
         public static Rule SpawnsNear(string area, string objectType, string variety, string? until = null) => new NearSpawnRule(area, objectType, variety, until);
         public static Rule Drops(string area, string variety, string item) => new DropRule(area, variety, item);
         public static Rule Npc(string area, string npcType, string? goneWith, string? transitionedBy = null, string? shownBy = null,
-            string? freedBy = null, string? atObject = null, byte? transitionedTo = null) =>
-            new NpcRule(area, npcType, goneWith, transitionedBy, shownBy) { FreedBy = freedBy, AtObject = atObject, TransitionedTo = transitionedTo };
+            string? freedBy = null, string? atObject = null, byte? transitionedTo = null,
+            int? goneWithLeagueFlag = null, int? shownByLeagueFlag = null) =>
+            new NpcRule(area, npcType, goneWith, transitionedBy, shownBy)
+            {
+                FreedBy = freedBy, AtObject = atObject, TransitionedTo = transitionedTo,
+                GoneWithLeagueFlag = goneWithLeagueFlag, ShownByLeagueFlag = shownByLeagueFlag,
+            };
         public static Rule Exists(string objectType, string? from = null, string? until = null, string? to = null) =>
             new ExistsRule(objectType, from, until) { To = to };
         public static Rule Appears(string area, string variety, string npcType, string? goneWith = null, bool stayAfterReward = false,
@@ -531,9 +547,11 @@ public static partial class Quests
                 .Concat(Of<ExistsRule>().Select(r => r.ObjectType).Where(t => t.StartsWith("Metadata/NPC/", StringComparison.Ordinal))).Distinct();
 
         /// <summary>Whether a room or town NPC of the type stands in the area for a character with these flags.</summary>
-        public bool NpcPresent(string areaId, string npcType, Func<string, bool> has) =>
+        public bool NpcPresent(string areaId, string npcType, Func<string, bool> has, Func<int, bool>? hasLeague = null) =>
             Exists(npcType, has) && In<NpcRule>(areaId).Where(r => r.NpcType == npcType)
-                .All(r => (r.ShownBy is null || has(r.ShownBy)) && (r.GoneWith is null || !has(r.GoneWith)));
+                .All(r => (r.ShownBy is null || has(r.ShownBy)) && (r.GoneWith is null || !has(r.GoneWith))
+                    && (r.ShownByLeagueFlag is not int reqLqf || hasLeague?.Invoke(reqLqf) == true)
+                    && (r.GoneWithLeagueFlag is not int goneLqf || hasLeague?.Invoke(goneLqf) != true));
 
         /// <summary>Whether the NPC stands in its last Transitionable state (<see cref="NpcRule.TransitionedBy"/>).</summary>
         public bool NpcTransitioned(string areaId, string npcType, Func<string, bool> has) =>
@@ -624,7 +642,8 @@ public static partial class Quests
     public static IEnumerable<(string Type, string To)> ExitDestinations() => Everything.ExitDestinations();
     public static bool ManagesNpc(string areaId, string npcType) => Everything.ManagesNpc(areaId, npcType);
     public static IEnumerable<string> PlacedNpcTypes(string areaId) => Everything.PlacedNpcTypes(areaId);
-    public static bool NpcPresent(string areaId, string npcType, Func<string, bool> has) => Everything.NpcPresent(areaId, npcType, has);
+    public static bool NpcPresent(string areaId, string npcType, Func<string, bool> has, Func<int, bool>? hasLeague = null) =>
+        Everything.NpcPresent(areaId, npcType, has, hasLeague);
     public static bool NpcTransitioned(string areaId, string npcType, Func<string, bool> has) => Everything.NpcTransitioned(areaId, npcType, has);
     public static bool Frees(string areaId, string varietyId) => Everything.Frees(areaId, varietyId);
     public static bool NpcFreed(string areaId, string npcType, IReadOnlySet<string> killed) => Everything.NpcFreed(areaId, npcType, killed);
@@ -640,24 +659,24 @@ public static partial class Quests
     /// <summary>Flags every character has from the start (added on login, not a quest's), all for the hideout
     /// (21-hideouts.md §1): HideoutUnlocked; HASH32 0x2f1b9c25 (row 718, the schema's "HideoutJukeboxEnabled"), which the
     /// HUD's hideout panel checks (0x1421731f0); CanEditHideout, tested before the Edit button shows (live trace
-    /// 2026-10-20); MapDeviceActive, the map device's per-player "active" state (its .ot:
-    /// per_player_quest_flag_state_active_1). ThisIsMyHideout (row 717): hideout NPCs' own options need it in NPCTalk
-    /// QuestFlag1 (Niko's View Subterranean Chart and Visit Mine Encampment); without it the client lists their
-    /// "not my hideout" rows (717 in QuestFlag2). Every hideout here is the player's own. EndGameAvailable is the
-    /// epilogue flag the client requires before an Atlas map can be activated: until earned it is one of
-    /// <see cref="EndgameOnly"/>.</summary>
-    public static readonly string[] EveryCharacter = ["HideoutUnlocked", "HideoutJukeboxEnabled", "CanEditHideout", "MapDeviceActive",
+    /// 2026-10-20). ThisIsMyHideout (row 717): hideout NPCs' own options need it in NPCTalk QuestFlag1 (Niko's View
+    /// Subterranean Chart and Visit Mine Encampment); without it the client lists their "not my hideout" rows (717 in
+    /// QuestFlag2). Every hideout here is the player's own. EndGameAvailable is the epilogue flag the client requires
+    /// before an Atlas map can be activated: until earned it is one of <see cref="EndgameOnly"/>. MapDeviceActive is
+    /// granted transiently in hideouts (or on Map Device activation) rather than globally so Karui Shores' a11q1
+    /// progression and HelenaIntro stay intact.</summary>
+    public static readonly string[] EveryCharacter = ["HideoutUnlocked", "HideoutJukeboxEnabled", "CanEditHideout",
         ThisIsMyHideout, EndGameAvailable];
 
     /// <summary>
     /// Of <see cref="EveryCharacter"/>, the flags given for the endgame only, until the character earns them (Kitava's
-    /// end sets EndGameAvailable; ClientState.UnearnedQuestFlags). The client needs EndGameAvailable to activate an Atlas
+    /// end sets EndGameAvailable; Player.UnearnedQuestFlags). The client needs EndGameAvailable to activate an Atlas
     /// map at the map device (live 2026-10-29) and to enter a map area (every map's WorldAreas EndQuestFlags), and every
     /// character here may run maps from its hideout. But the same flag is Kitava's Act 10 penalty (QuestStaticRewards 39,
     /// which the client applies from the flags it has), the Epilogue's gate (Karui Shores' and Oriath's EndQuestFlags) and
     /// the condition of Act 10's last rows (Lilly's "Set Sail from Oriath" 1433, Lani's "Kitava" and "Kitava Reward"
     /// 1415/1416) and exits (Sin's portal home). So an unearned one is not among the character's flags
-    /// (ClientState.QuestFlags): the client gets it only in a hideout or a map area (Game.PlayerQuestFlags, as
+    /// (Player.QuestFlags): the client gets it only in a hideout or a map area (Game.PlayerQuestFlags, as
     /// ThisIsMyHideout only in a hideout), and every server gate reads the flags the client has, so the campaign's gates
     /// stay shut until Kitava. In a hideout or a map before Kitava the client's character panel shows the second −30%;
     /// the server's resistances (Game.ResistancePenalty) count it only once earned.
@@ -732,15 +751,17 @@ public static partial class Quests
         return rows;
     }
 
-    static readonly Lazy<Dictionary<string, int>> TableRows = new(() =>
+    static Dictionary<string, int> TableRows = default!;
+
+    static Dictionary<string, int> LoadTableRows()
     {
         try { return FlagRows(ClientTables.TableOrNull("QuestFlags")); }
         catch (Exception ex) when (ex is IOException or Microsoft.Data.Sqlite.SqliteException) { Console.WriteLine($"[gateway] QuestFlags: {ex.Message}"); return []; }
-    });
+    }
 
     /// <summary>The QuestFlags rows of these flag Ids, ascending; unknown Ids are skipped.</summary>
     public static IReadOnlyList<int> Rows(IEnumerable<string> ids, IReadOnlyDictionary<string, int>? rows = null) =>
-        [.. ids.Select(id => (rows ?? TableRows.Value).TryGetValue(id, out int r) ? r : -1).Where(r => r >= 0).Order()];
+        [.. ids.Select(id => (rows ?? TableRows).TryGetValue(id, out int r) ? r : -1).Where(r => r >= 0).Order()];
 
     /// <summary>Whether the client has a quest flag: the character's own, or among the rows the client gets (the
     /// player's flag set also carries the World panel's access flags: an activated waypoint's area, 16-waypoints.md §4).
@@ -756,18 +777,20 @@ public static partial class Quests
     public static IReadOnlySet<string> Names(IEnumerable<int> rows)
     {
         var wanted = rows.ToHashSet();
-        return TableRows.Value.Where(kv => wanted.Contains(kv.Value)).Select(kv => kv.Key).ToHashSet();
+        return TableRows.Where(kv => wanted.Contains(kv.Value)).Select(kv => kv.Key).ToHashSet();
     }
 
     sealed record TutorialCatalog(IReadOnlyDictionary<byte, string> ByRow, IReadOnlyList<string> AllFlags);
 
-    static readonly Lazy<TutorialCatalog> Tutorials = new(() =>
+    static TutorialCatalog Tutorials = default!;
+
+    static TutorialCatalog LoadTutorials()
     {
         try
         {
             var table = ClientTables.TableOrNull("Tutorial");
             if (table is null) return new(new Dictionary<byte, string>(), [CompletedAllTutorials, TutorialPanelHideArticlePopups]);
-            var flagNames = TableRows.Value.ToDictionary(kv => kv.Value, kv => kv.Key);
+            var flagNames = TableRows.ToDictionary(kv => kv.Value, kv => kv.Key);
             var byRow = new Dictionary<byte, string>();
             var allFlags = new List<string>();
             var seen = new HashSet<string>(StringComparer.Ordinal);
@@ -790,14 +813,14 @@ public static partial class Quests
             Console.WriteLine($"[gateway] Tutorial: {ex.Message}");
             return new(new Dictionary<byte, string>(), [CompletedAllTutorials, TutorialPanelHideArticlePopups]);
         }
-    });
+    }
 
     /// <summary>The QuestFlags.dat Id of a Tutorial.dat row's QuestFlagComplete column, or null when the row is out of
     /// range (such as the client's null-article sentinel 0x4e at 0x140a91c4f) or has no completion flag.</summary>
-    public static string? TutorialFlag(byte row) => Tutorials.Value.ByRow.GetValueOrDefault(row);
+    public static string? TutorialFlag(byte row) => Tutorials.ByRow.GetValueOrDefault(row);
 
     /// <summary>Every tutorial completion flag from Tutorial.dat (rows 0..18, including CompletedSkillGemTutorial and
     /// CompletedAllTutorials) plus TutorialPanelHideArticlePopups (row 77): set together when skipping or disabling all
     /// tutorials (C→S 0x020a row 17 AllTutorials).</summary>
-    public static IReadOnlyList<string> AllTutorialFlags => Tutorials.Value.AllFlags;
+    public static IReadOnlyList<string> AllTutorialFlags => Tutorials.AllFlags;
 }

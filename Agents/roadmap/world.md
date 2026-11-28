@@ -55,6 +55,8 @@ Items keep the Roadmap's priority groups, and are in rough priority order within
     Restore laid trails on reentry, finish shared sulphite migration and equipment cable visual tiers.
     The ordinary Mines cell pass is ported; the initial entrance still uses its capture.
   - Heist (80): the contract and blueprint areas; the layout comes from the heist plan.
+    For the rewards, world.db's `heist_curio_rewards` holds what a Grand Heist curio display offered over 29,287
+    recorded curios (169 rewards with their counts); nothing reads it yet.
   - Synthesis (24): the memories (`Synthesis_Main*`, `Synthesis_Single*`).
   - Incursion (10): the temples (`Incursion_Temple*`); the client needs the room hash of the opened and upgraded
     rooms ("Unknown Incursion Temple room hash").
@@ -85,11 +87,10 @@ Items keep the Roadmap's priority groups, and are in rough priority order within
 - **Done when** (low priority: the start and the gate work, these are visual): the Strand's gate plays its opening
   animation when Hillock dies ([12](../docs/protocol/12-quests.md) §6, "The gate's animation");
   "Resurrect at Checkpoint" goes to the last activated checkpoint of the area, with no loading screen.
-  Waypoints are checkpoints, and the activated waypoint is done;
+  Waypoints are checkpoints, and the activated waypoint and intra-area boss-room entrance checkpoints are done;
   the separate `Metadata/MiscellaneousObjects/Checkpoint` objects are not placed yet, so "last activated" across
-  several checkpoints is open.
-  Dying in a boss arena revives just outside the arena's door, even with a checkpoint activated;
-  dying in a map revives in the hideout (hideouts exist, [21](../docs/protocol/21-hideouts.md); maps do not).
+  standalone checkpoint objects is open.
+  Dying in a map revives in the hideout / map device's area (done).
 - **One-way entries:** the arrival next to the exit back needs an exit back.
   Lioneye's Watch from The Twilight Strand uses the town's named point `entrance1` (`AreaLayout.OneWayArrivals`,
   [08](../docs/protocol/08-area-transitions.md) §3): in the real game the player comes out on the town side of the
@@ -131,6 +132,17 @@ Items keep the Roadmap's priority groups, and are in rough priority order within
 - **Done when:** an Allflame character plays the full league progression (Coast → The Sovereign → Charts & Voyages →
   Ship Upgrades → Fairgraves → Vesper Crafting → Kishara's Rest Velka & Cressie → Velka Bloodline) with live-client
   verification.
+
+### Unimplemented campaign league mechanics
+
+- **Known:** campaign areas in Acts 1–10 now spawn Strongboxes (with Rogue Exiles), Essences, Voltaxic Sulphite,
+  Act 2 Rituals (`1_2_8`, `1_2_13`) and Act 6–10 Smuggler's Caches, while four core league encounters that appear during
+  the campaign have no campaign hook yet:
+  - **Vaal Side Areas** (Acts 1–10 corruption side areas and Vaal Vessel bosses).
+  - **Bestiary / Einhar** (Act 2+ campaign beast spawns, Einhar appearances and capture encounters).
+  - **Blight / Cassia** (campaign Blight encounters, lanes and tower defence).
+  - **Delirium Mirrors** (Act 5+ campaign Delirium Mirror spawns and fog scaling).
+- **Done when:** each league module is implemented and wired into campaign area generation at its retail act threshold.
 
 ### Vaal Vessels
 
@@ -196,7 +208,7 @@ Items keep the Roadmap's priority groups, and are in rough priority order within
   swap places between client and server ([07](../docs/protocol/07-latency-visibility-movement.md) §5, "Open").
 - **Lockstep network mode:** the server decides every action and the client plays it back by server frames, each
   action start putting the client on the server's cell, which ends the parted copies of a crowd.
-  It works locally when selected by the client; Predictive remains preferred, and network parity is not verified
+  It is the default way of playing (a client is served in it until it sends predictive messages); network parity is not verified
   ([status](../status/world.md)).
   - **Known:** M5's dormant-body membership and saved-cell restoration are accepted with open issues.
     The player's walk, attacks, spells, pick-ups and object uses, monsters' orders, hit recoveries, emerges and

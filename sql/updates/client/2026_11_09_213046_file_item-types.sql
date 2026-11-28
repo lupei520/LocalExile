@@ -1,6 +1,6 @@
 -- Generated file data/item-types.json: all 5462 rows (3.29.3c). Written by scripts/dev/client-sql.ps1.
 INSERT INTO client_files (file, part, ord, value) VALUES
-('item-types.json', '["generator"]', 0, '"F:/LocalExile-RE-Database/scripts/re/ot_components.py --items"'),
+('item-types.json', '["generator"]', 0, '"scripts/re/ot_components.py --items"'),
 ('item-types.json', '["types",0]', 1, '{"type":"Metadata/Items/Amulet/AmuletAtlas1","chain":["Metadata/Items/Item","Metadata/Items/Equipment","Metadata/Items/Amulets/AbstractAmulet","Metadata/Items/Amulet/AmuletAtlas1"],"missing":[],"abstract":false,"components":["Base","LocalStats","Mods","RenderItem"],"read":3,"tags":["default","amulet"]}'),
 ('item-types.json', '["types",1]', 2, '{"type":"Metadata/Items/Amulet/AmuletAtlas2","chain":["Metadata/Items/Item","Metadata/Items/Equipment","Metadata/Items/Amulets/AbstractAmulet","Metadata/Items/Amulet/AmuletAtlas2"],"missing":[],"abstract":false,"components":["Base","LocalStats","Mods","RenderItem"],"read":3,"tags":["default","amulet"]}'),
 ('item-types.json', '["types",2]', 3, '{"type":"Metadata/Items/Amulet/AmuletAtlas3","chain":["Metadata/Items/Item","Metadata/Items/Equipment","Metadata/Items/Amulets/AbstractAmulet","Metadata/Items/Amulet/AmuletAtlas3"],"missing":[],"abstract":false,"components":["Base","LocalStats","Mods","RenderItem"],"read":3,"tags":["default","amulet"]}'),

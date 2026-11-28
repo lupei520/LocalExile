@@ -27,7 +27,7 @@ public sealed class IncomingHitEventsTests
             var catalog = Program.Items;
             var flaskBase = Assert.IsType<ItemCatalog.BaseType>(catalog.Find("Quicksilver Flask"));
             var hitMod = catalog.Mods.All.First(m => m.GenerationType is 1 or 2 && m.WeightFor(flaskBase.Tags) > 0
-                && m.Stats.Count == 1 && m.Stats[0].Id == "local_flask_gain_X_charges_when_hit" && m.RangeAt(0).Max > 0);
+                && m.Stats.Count == 1 && m.Stats[0].Id == Stat.LocalFlaskGainXChargesWhenHit && m.RangeAt(0).Max > 0);
             int chargesPerHit = Assert.Single(hitMod.MaxValues());
             Assert.InRange(chargesPerHit, 1, flaskBase.MaxCharges - 1);
             var rechargeFlask = ItemCatalog.Create(flaskBase) with
@@ -39,82 +39,86 @@ public sealed class IncomingHitEventsTests
             foreach (bool spell in new[] { false, true })
             foreach (bool block in new[] { false, true })
             {
-                var conn = new ClientState(new(1, "incoming-hit-events", 1000, 1000, 100, 100, null, []), 1, 1)
+                var player = new Player(new(1, "incoming-hit-events", 1000, 1000, 100, 100, null, []), 1, 1)
                 {
-                    Character = $"HitEvents{synthetic}{spell}{block}", PlayerLife = 1000, PlayerMana = 100,
-                    Instance = new(), EvasionEntropy = 100, IncomingHitRandom = new LowRolls(),
+                    Character = { Name = $"HitEvents{synthetic}{spell}{block}" },
+                    PlayerLife = 1000,
+                    PlayerMana = 100,
+                    Instance = new(),
+                    EvasionEntropy = 100,
+                    IncomingHitRandom = new LowRolls(),
                     Pools = new(100, 1000, 100, 0, 0, BlockChance: block ? 100 : 0, SpellBlockChance: block ? 100 : 0,
-                        SpellSuppressionChance: 100),
+                        SpellSuppressionChance: 100)
                 };
-                if (!synthetic) conn.Clock.Stop();
-                double now = conn.Clock.Elapsed.TotalSeconds;
+                using var hitWire = new PartyFollowerTests.Wire();
+                player.Connection.Session = new("incoming-hit-test", hitWire.Stream, hitWire.Ciphers);
+                if (!synthetic) player.Clock.Stop();
+                double now = player.Clock.Elapsed.TotalSeconds;
                 try
                 {
                     Game.MonsterHitOutcome? realHit = null;
-                    var flask = !synthetic ? Game.ItemsOf(conn).Add(PlayerInventories.Flask, 0, 0, rechargeFlask) : null;
-                    lock (conn.Monsters)
+                    var flask = !synthetic ? Game.ItemsOf(player).Add(PlayerInventories.Flask, 0, 0, rechargeFlask) : null;
+                    var monster = new SpawnedMonster("hitter", new(0, 0, 0), 0, 0, 1000) { Level = 10 };
+                    var attack = new MonsterAttack(0, 1, 10, DamagePacket.Of(DamageType.Physical, 400, 400)) { Spell = spell };
+                    if (synthetic)
                     {
-                        var monster = new SpawnedMonster("hitter", new(0, 0, 0), 0, 0, 1000) { Level = 10 };
-                        var attack = new MonsterAttack(0, 1, 10, DamagePacket.Of(DamageType.Physical, 400, 400)) { Spell = spell };
-                        if (synthetic)
-                        {
-                            Assert.True(Game.TrySyntheticEnemyHit(conn, DamageType.Physical, 400, block, spell,
-                                suppress: spell, out var hit));
-                            Assert.Equal(block, hit.Blocked);
-                            Assert.Equal(spell, hit.Suppressed);
-                            now = conn.Clock.Elapsed.TotalSeconds;
-                        }
-                        else
-                        {
-                            // A missed contact must not create any accepted-hit bookkeeping.
-                            Assert.Null(Game.CommitMonsterHitLocked("test", conn, 1, monster, attack, now,
-                                (1000, 1000), (0, 0), checkRange: true));
-                            Assert.Empty(conn.RecentEvents.Snapshot(now));
-                            Assert.Equal(0, conn.RecentEnemyHits.Count(now));
-                            Assert.False(Game.ChargesOf(conn).Pending);
-                            realHit = Game.CommitMonsterHitLocked("test", conn, 1, monster, attack, now,
-                                (0, 0), (0, 0), checkRange: false);
-                            Assert.NotNull(realHit);
-                            Assert.Equal(block, realHit.Blocked);
-                        }
-                        Assert.Equal(1, conn.RecentEnemyHits.Count(now));
-                        Assert.True(conn.RecentEvents.Happened(StatConditions.BeenHit, now));
-                        Assert.Equal(block, conn.RecentEvents.Happened(StatConditions.Blocked, now));
-                        Assert.Equal(block && spell, conn.RecentEvents.Happened(StatConditions.BlockedSpell, now));
-                        Assert.Equal(block && !spell, conn.RecentEvents.Happened(StatConditions.BlockedAttack, now));
-                        Assert.Equal(spell, conn.RecentEvents.Happened(StatConditions.SuppressedSpell, now));
-                        Assert.Equal(!block, conn.RecentEvents.Happened(StatConditions.TakenSavageHit, now));
-                        Assert.Equal(new[] { block ? FlaskEnchantments.Trigger.Block : FlaskEnchantments.Trigger.SavageHit },
-                            conn.FlaskAutomation.Events.Select(e => e.Trigger));
-
-                        // Both charge consumers are present: only the matching block type may grant its charge.
-                        int Stat(string name) => name is "chance_to_gain_endurance_charge_when_hit_%"
-                            or "chance_to_gain_frenzy_charge_on_block_attack_%" or "power_charge_on_spell_block_%_chance" ? 100 : 0;
-                        var charges = Game.ChargesOf(conn);
-                        charges.Step(now, Stat, () => default, alive: true, moving: false, inTown: false, new LowRolls());
-                        Assert.Equal(1, charges.Effective(ChargeType.Endurance));
-                        Assert.Equal(block && !spell ? 1 : 0, charges.Effective(ChargeType.Frenzy));
-                        Assert.Equal(block && spell ? 1 : 0, charges.Effective(ChargeType.Power));
+                        Assert.True(Game.TrySyntheticEnemyHit(player, DamageType.Physical, 400, block, spell,
+                            suppress: spell, out var hit));
+                        Assert.Equal(block, hit.Blocked);
+                        Assert.Equal(spell, hit.Suppressed);
+                        now = player.Clock.Elapsed.TotalSeconds;
                     }
+                    else
+                    {
+                        // A missed contact must not create any accepted-hit bookkeeping.
+                        Assert.Null(Game.CommitMonsterHitLocked(player, 1, monster, attack, now,
+                            (1000, 1000), (0, 0), checkRange: true));
+                        Assert.Empty(player.RecentEvents.Snapshot(now));
+                        Assert.Equal(0, player.RecentEnemyHits.Count(now));
+                        Assert.False(Game.ChargesOf(player).Pending);
+                        realHit = Game.CommitMonsterHitLocked(player, 1, monster, attack, now,
+                            (0, 0), (0, 0), checkRange: false);
+                        Assert.NotNull(realHit);
+                        Assert.Equal(block, realHit.Blocked);
+                    }
+                    Assert.Equal(1, player.RecentEnemyHits.Count(now));
+                    Assert.True(player.RecentEvents.Happened(StatConditions.BeenHit, now));
+                    Assert.Equal(block, player.RecentEvents.Happened(StatConditions.Blocked, now));
+                    Assert.Equal(block && spell, player.RecentEvents.Happened(StatConditions.BlockedSpell, now));
+                    Assert.Equal(block && !spell, player.RecentEvents.Happened(StatConditions.BlockedAttack, now));
+                    Assert.Equal(spell, player.RecentEvents.Happened(StatConditions.SuppressedSpell, now));
+                    Assert.Equal(!block, player.RecentEvents.Happened(StatConditions.TakenSavageHit, now));
+                    Assert.Equal(new[] { block ? FlaskEnchantments.Trigger.Block : FlaskEnchantments.Trigger.SavageHit },
+                        player.FlaskAutomation.Events.Select(e => e.Trigger));
+
+                    // Both charge consumers are present: only the matching block type may grant its charge.
+                    int Stat(uint name) => name is global::Stat.ChanceToGainEnduranceChargeWhenHitPct
+                        or global::Stat.ChanceToGainFrenzyChargeOnBlockAttackPct or global::Stat.PowerChargeOnSpellBlockPctChance ? 100 : 0;
+                    var charges = Game.ChargesOf(player);
+                    charges.Step(now, Stat, () => default, alive: true, moving: false, inTown: false, new LowRolls());
+                    Assert.Equal(1, charges.Effective(ChargeType.Endurance));
+                    Assert.Equal(block && !spell ? 1 : 0, charges.Effective(ChargeType.Frenzy));
+                    Assert.Equal(block && spell ? 1 : 0, charges.Effective(ChargeType.Power));
                     if (realHit is not null)
                     {
                         // Native recharge stays on the asynchronous flask transaction path. Blocking retains this
                         // defender's when-hit benefit, and presenting the hit must not enqueue its triggers twice.
                         Assert.NotNull(flask);
-                        Assert.Equal(0, Game.ItemsOf(conn).Items(PlayerInventories.Flask).Single(f => f.Id == flask.Id).Item.Charges);
-                        var triggers = conn.FlaskAutomation.Events.Select(e => e.Trigger).ToArray();
-                        await Game.PresentMonsterHit("incoming-hit-events", wire.Stream, wire.Ciphers, conn, 1, realHit);
+                        Assert.Equal(0, Game.ItemsOf(player).Items(PlayerInventories.Flask).Single(f => f.Id == flask.Id).Item.Charges);
+                        var triggers = player.FlaskAutomation.Events.Select(e => e.Trigger).ToArray();
+                        await Game.PresentMonsterHit(player, 1, realHit);
                         Assert.Equal(chargesPerHit,
-                            Game.ItemsOf(conn).Items(PlayerInventories.Flask).Single(f => f.Id == flask.Id).Item.Charges);
-                        Assert.Equal(triggers, conn.FlaskAutomation.Events.Select(e => e.Trigger));
+                            Game.ItemsOf(player).Items(PlayerInventories.Flask).Single(f => f.Id == flask.Id).Item.Charges);
+                        Assert.Equal(triggers, player.FlaskAutomation.Events.Select(e => e.Trigger));
                     }
                 }
                 finally
                 {
-                    PlayerInventories.Forget(conn.Character!);
-                    Game.ChargeSessions.Remove(conn);
+                    PlayerInventories.Forget(player.Character.Name!);
+                    Game.ChargeSessions.Remove(player);
                 }
             }
+            VerifySocketedSpellOnBlock();
         }
         finally
         {
@@ -123,5 +127,78 @@ public sealed class IncomingHitEventsTests
             Program.SetGameLogic(previousLogic!);
             TestEnvironment.ReleaseSaves(path);
         }
+    }
+
+    static void VerifySocketedSpellOnBlock()
+    {
+        using var battle = new ArrowRainAndMirageTests.Battle("Fireball");
+        var player = battle.Player;
+        player.Clock.Start();
+        player.IncomingHitRandom = new LowRolls();
+        var items = Game.ItemsOf(player);
+        var weapon = Assert.Single(items.Items(PlayerInventories.Weapon1));
+        items.Change(PlayerInventories.Weapon1, weapon.Id, bow => ItemCatalog.Create(Program.Items.Find("Driftwood Wand")!)
+            with { Sockets = bow.Sockets, Links = bow.Links });
+        var random = new Random(1375);
+        ItemSocket Socket(string name)
+        {
+            var gem = Program.Items.FindGem(name)!.Value;
+            return new(SocketColour.White, ItemCatalog.Create(gem.Type) with { GemVariant = gem.Variant.Index });
+        }
+        var shield = Assert.IsType<Item>(Game.Uniques.Create("Svalinn", random)) with
+        {
+            Sockets = [Socket("Fireball"), Socket("Ethereal Knives"), Socket("Freezing Pulse")], Links = [1, 1, 1]
+        };
+        var offhand = items.Add(PlayerInventories.Offhand1, 0, 0, shield);
+        var sockets = Game.GemSkillEffects(player).Where(s => Game.SupportedSkill(player, s.Id).Host == offhand.Id).ToArray();
+        var fire = Assert.Single(sockets, s => s.Name == "Fireball");
+        var cold = Assert.Single(sockets, s => s.Name == "Freezing Pulse");
+        int Cost(ushort id) => Game.SupportedStats(player, id)[Stat.ManaCost];
+        var fireCost = Cost(fire.Id);
+        var coldCost = Cost(cold.Id);
+        Assert.True(fireCost > 0 && coldCost > 0);
+        Assert.NotNull(Game.GemSkillInstanceDisabled(player, fire.Effect, fire.Id));
+        var attack = new MonsterAttack(0, 1, 35, DamagePacket.Of(DamageType.Physical, 1, 1));
+        void Block(double at, bool spell = false)
+        {
+            player.EvasionEntropy = 100;
+            player.Pools = player.Pools with { BlockChance = 100, SpellBlockChance = 100 };
+            var outcome = Game.CommitMonsterHitLocked(player, 200, battle.Enemy, attack with { Spell = spell }, at,
+                (100, 100), (120, 100), checkRange: false);
+            Assert.True(outcome?.Blocked);
+        }
+        uint mana = player.PlayerMana;
+        Assert.True(Game.TrySyntheticEnemyHit(player, DamageType.Physical, 1, block: false, spell: false,
+            suppress: false, out var unblocked));
+        Assert.False(unblocked.Blocked);
+        Assert.Equal(mana, player.PlayerMana);
+        Block(1);
+        if (Environment.GetEnvironmentVariable("Game_EFFECT_RULES") == "0")
+        {
+            Assert.Equal(mana, player.PlayerMana);
+            return;
+        }
+        Assert.Equal(mana - fireCost, player.PlayerMana);
+        battle.Session.AdvanceTo(battle.Session.Runtime.Now);
+        Assert.Contains(battle.Session.Runtime.Projectiles, p => p.Use.Payload is ProjectileOffense shot && shot.SourceSkill == fire.Id);
+        Block(1.01, spell: true);
+        Assert.Equal(mana - fireCost - coldCost, player.PlayerMana);
+        Block(1.24);
+        Assert.Equal(mana - fireCost - coldCost, player.PlayerMana);
+        Block(1.25);
+        Assert.Equal(mana - 2 * fireCost - coldCost, player.PlayerMana);
+        var remaining = player.PlayerMana;
+        battle.StatOverrides[Stat.YourSpellsAreDisabled] = 1;
+        Block(2);
+        Assert.Equal(remaining, player.PlayerMana);
+        battle.StatOverrides.Remove(Stat.YourSpellsAreDisabled);
+        player.PlayerMana = 0;
+        Block(3);
+        Assert.Equal(0u, player.PlayerMana);
+        items.Change(PlayerInventories.Offhand1, offhand.Id, old => ItemCatalog.Create(Program.Items.ByHash(shield.TypeHash)!)
+            with { Sockets = old.Sockets, Links = old.Links });
+        player.PlayerMana = 100;
+        Block(4);
+        Assert.Equal(100u, player.PlayerMana);
     }
 }

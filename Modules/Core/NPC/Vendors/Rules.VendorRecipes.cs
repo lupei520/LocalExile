@@ -13,27 +13,47 @@ sealed partial class VendorRecipes
     readonly Dictionary<uint, int> _upgradeCosts = [];
     readonly Dictionary<uint, uint> _upgrades = [];
     readonly List<ItemCatalog.BaseType> _types;
+    readonly Dictionary<string, ItemCatalog.BaseType> _byId;
+    readonly Dictionary<string, ItemCatalog.BaseType> _byName;
 
     public VendorRecipes(ItemCatalog catalog, string folder = "data")
     {
         _catalog = catalog;
         _rolls = new(catalog, folder);
-        _types = Enumerable.Range(0, 20000).Select(catalog.Row).TakeWhile(t => t is not null).Select(t => t!).ToList();
+        _types = [];
+        _byId = new(StringComparer.Ordinal);
+        _byName = new(StringComparer.Ordinal);
+        for (int row = 0; row < 20000; row++)
+        {
+            if (catalog.Row(row) is not { } t) break;
+            _types.Add(t);
+            _byId.TryAdd(t.Id, t);
+            _byName.TryAdd(t.Name, t);
+        }
         var modTypes = Read("ModType");
         if (modTypes.Count == 0) throw new InvalidOperationException("Vendor pricing data is missing: run scripts/dev/extract-data.ps1 and restart Gateway.");
+        var sellTypesByModType = new int[modTypes.Count][];
+        var namesByModType = new string[modTypes.Count];
+        for (int i = 0; i < modTypes.Count; i++)
+        {
+            sellTypesByModType[i] = modTypes[i].Ints("ModSellPriceTypesKeys").ToArray();
+            namesByModType[i] = modTypes[i].Text("Name")!;
+        }
         foreach (var mod in Read("Mods"))
-            if (mod.IntOrNull("ModTypeKey") is int key && key < modTypes.Count)
+            if (mod.IntOrNull("ModTypeKey") is int key && (uint)key < (uint)modTypes.Count)
             {
                 ushort hash = (ushort)mod.Int("HASH16");
-                _sellTypes.TryAdd(hash, modTypes[key].Ints("ModSellPriceTypesKeys").ToArray());
-                _sellFamilies.TryAdd(hash, modTypes[key].Text("Name")!);
+                _sellTypes.TryAdd(hash, sellTypesByModType[key]);
+                _sellFamilies.TryAdd(hash, namesByModType[key]);
             }
         var essences = Read("Essences");
+        var essenceBaseByTypeLevel = new Dictionary<(int Type, int Level), int>(essences.Count);
         foreach (var essence in essences)
-            if (essences.Cast<ClientRow?>().FirstOrDefault(e => e!.Value.Int("EssenceTypeKey") == essence.Int("EssenceTypeKey")
-                && e.Value.Int("Level") == essence.Int("Level") + 1) is { } next
+            essenceBaseByTypeLevel.TryAdd((essence.Int("EssenceTypeKey"), essence.Int("Level")), essence.Int("BaseItemTypesKey"));
+        foreach (var essence in essences)
+            if (essenceBaseByTypeLevel.TryGetValue((essence.Int("EssenceTypeKey"), essence.Int("Level") + 1), out int nextBaseKey)
                 && catalog.Row(essence.Int("BaseItemTypesKey")) is { } from
-                && catalog.Row(next.Int("BaseItemTypesKey")) is { } to)
+                && catalog.Row(nextBaseKey) is { } to)
                 _upgrades[from.Hash] = to.Hash;
         // The table contains legacy map series too; only expose upgrades belonging to that exact base row.
         foreach (var map in Read("Maps"))
@@ -52,7 +72,8 @@ sealed partial class VendorRecipes
         IReadOnlyList<ClientRow> Read(string name) => ClientTables.TableOrNull(name) ?? (IReadOnlyList<ClientRow>)[];
     }
 
-    ItemCatalog.BaseType? Exact(string idOrName) => _types.FirstOrDefault(t => t.Id == idOrName || t.Name == idOrName);
+    ItemCatalog.BaseType? Exact(string idOrName) =>
+        _byId.TryGetValue(idOrName, out var byId) ? byId : _byName.GetValueOrDefault(idOrName);
     ItemCatalog.BaseType Type(Item item) => _catalog.ByHash(item.TypeHash)
         ?? throw new InvalidOperationException($"Unknown vendor item 0x{item.TypeHash:x8}");
     public sealed record Quote(IReadOnlyList<Item> Rewards, IReadOnlyList<string> Recipes);
@@ -64,18 +85,61 @@ sealed partial class VendorRecipes
         public int Left = placement.Item.StackSize;
     }
 
-    public Quote Evaluate(IEnumerable<InventoryItem> offered, Random? random = null, double? basicSaleMultiplier = null)
+    public Quote Evaluate(IEnumerable<InventoryItem> offered, Random random, double? basicSaleMultiplier = null, Player? player = null)
     {
-        if (basicSaleMultiplier is { } multiplier) return BasicSale(offered, multiplier);
-        var rng = random ?? Random.Shared;
-        var pool = offered.OrderBy(x => x.Id).Select(i => new Ingredient(i, Type(i.Item))).ToList();
-        if (pool.Select(i => i.Id).Distinct().Count() != pool.Count) throw new ArgumentException("Duplicate vendor ingredient id");
+        var ordered = offered.OrderBy(x => x.Id).ToList();
+        if (ordered.Select(i => i.Id).Distinct().Count() != ordered.Count) throw new ArgumentException("Duplicate vendor ingredient id");
+
+        List<Item>? customRewards = null;
+        List<string>? customRecipes = null;
+        HashSet<uint>? customUsedCurrency = null;
+        if (player is not null && GameEvents.VendorRecipe.Any)
+        {
+            var context = new VendorRecipeContext(player, ordered, _catalog, random);
+            GameEvents.RunVendorRecipes(context);
+            if (context.Rewards.Count > 0 || context.Recipes.Count > 0)
+            {
+                customRewards = [.. context.Rewards];
+                customRecipes = [.. context.Recipes];
+            }
+            var remaining = new List<InventoryItem>(ordered.Count);
+            foreach (var entry in ordered)
+            {
+                int left = context.Remaining(entry.Id);
+                if (left <= 0) continue;
+                if (left < entry.Item.StackSize && _catalog.ByHash(entry.Item.TypeHash)?.Class == "StackableCurrency")
+                    (customUsedCurrency ??= []).Add(entry.Item.TypeHash);
+                remaining.Add(left == entry.Item.StackSize ? entry : entry with { Item = entry.Item with { StackSize = (ushort)left } });
+            }
+            ordered = remaining;
+        }
+
+        if (basicSaleMultiplier is { } multiplier)
+        {
+            if (customUsedCurrency is not null)
+            {
+                var forBasic = new List<InventoryItem>(ordered.Count);
+                foreach (var entry in ordered)
+                {
+                    if (customUsedCurrency.Contains(entry.Item.TypeHash))
+                        (customRewards ??= []).Add(entry.Item);
+                    else
+                        forBasic.Add(entry);
+                }
+                ordered = forBasic;
+            }
+            var basic = BasicSale(ordered, multiplier);
+            if (customRewards is null && customRecipes is null) return basic;
+            return new([.. (customRewards ?? []), .. basic.Rewards], [.. (customRecipes ?? []), .. basic.Recipes]);
+        }
+        var rng = random;
+        var pool = ordered.Select(i => new Ingredient(i, Type(i.Item))).ToList();
         if (pool.Any(i => i.Item.Mods.Any(m => (_sellTypes.GetValueOrDefault(m.Hash) ?? []).Any(t => t >= 9 && t != 34))))
             throw new NotSupportedException("This item's special vendor recipe is not implemented yet. Nothing has been sold.");
-        var rewards = new List<Item>();
-        var recipes = new List<string>();
+        var rewards = customRewards ?? new List<Item>();
+        var recipes = customRecipes ?? new List<string>();
         var currency = new Dictionary<uint, int>();
-        var usedCurrency = new HashSet<uint>();
+        var usedCurrency = customUsedCurrency ?? new HashSet<uint>();
         void Money(string name, int count = 1)
         {
             var type = Exact(name) ?? throw new InvalidOperationException($"Vendor reward missing: {name}");
@@ -137,6 +201,26 @@ sealed partial class VendorRecipes
         }
         while (Has("Orb of Fusing") && Has("Chromatic Orb"))
         { Spend("Orb of Fusing", 1); Spend("Chromatic Orb", 1); Money("Jeweller's Orb"); recipes.Add("socket currency downgrade"); }
+
+        // Act 2 Bandit Respec: 20 Orbs of Regret + Amber/Jade/Lapis/Onyx Amulet -> Book of Reform (Oak/Kraityn/Alira/Eramir).
+        // Runs before CraftEquipment so Onyx/hybrid amulet recipes do not consume the amulet first.
+        (string AmuletId, string BookId)[] banditBooks =
+        [
+            ("Metadata/Items/Amulets/Amulet3", "Metadata/Items/QuestItems/SkillBooks/BanditRespecOak"),
+            ("Metadata/Items/Amulets/Amulet4", "Metadata/Items/QuestItems/SkillBooks/BanditRespecKraityn"),
+            ("Metadata/Items/Amulets/Amulet5", "Metadata/Items/QuestItems/SkillBooks/BanditRespecAlira"),
+            ("Metadata/Items/Amulets/Amulet7", "Metadata/Items/QuestItems/SkillBooks/BanditRespecEramir"),
+        ];
+        foreach (var (amuletId, bookId) in banditBooks)
+        {
+            if (Exact(bookId) is not { Supported: true } bookType) continue;
+            while (Has("Orb of Regret", 20) && Find(i => i.Type.Id == amuletId) is { } amulet)
+            {
+                Spend("Orb of Regret", 20);
+                Use("book of reform", amulet);
+                rewards.Add(ItemCatalog.Create(bookType));
+            }
+        }
 
         CraftEquipment(pool, rewards, recipes, rng, Has, Spend);
 
@@ -484,7 +568,7 @@ sealed partial class VendorRecipes
                 }
         }
         bool doubled = item.Mods.Any(m => _catalog.Mods.ByHash(m.Hash)?.Stats.Select((s, n) =>
-            s.Id == "local_item_sell_price_doubled" && n < m.Values.Count && m.Values[n] != 0).Any(x => x) == true);
+            s.Id == Stat.LocalItemSellPriceDoubled && n < m.Values.Count && m.Values[n] != 0).Any(x => x) == true);
         return doubled ? (alteration * 2, alchemy * 2) : (alteration, alchemy);
     }
 }

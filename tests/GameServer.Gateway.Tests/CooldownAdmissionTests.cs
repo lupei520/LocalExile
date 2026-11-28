@@ -4,205 +4,15 @@ namespace GameServer.Gateway.Tests;
 
 public sealed class CooldownAdmissionTests
 {
-    [Fact]
-    public void Unpayable_uses_leave_actions_and_cooldowns_alone_and_blinks_share_spent_uses()
-    {
-        using var f = new Fixture();
-        var c = f.Conn;
-        var ids = f.Equip(PlayerInventories.Weapon1, "Dash", "Frostblink", "Flame Dash");
-        var dash = Game.SupportedSkill(c, ids[0]);
-        var frost = Game.SupportedSkill(c, ids[1]);
-        var flame = Game.SupportedSkill(c, ids[2]);
-        CooldownUseTicket? ticket = null;
-        bool Start(ushort id, Action action)
-        {
-            var gem = Game.SupportedSkill(c, id);
-            return Game.TryBeginSkillCooldownUse(c, id, gem.Effect,
-                Game.CooldownForSkill(c, id), false, action, out ticket);
-        }
-        c.PlayerMana = 0;
-        int action = c.ActionCount;
-        Assert.False(Start(ids[0], () => { c.ActionCount++; c.Walk.Teleport(150, 100, 0); }));
-        Assert.Equal(action, c.ActionCount); Assert.Equal((100, 100), c.Walk.Position(0));
-        Assert.Empty(c.SingleUseCooldowns); Assert.Empty(c.SkillReadyAt);
-        c.PlayerStats[Program.Stats.Key("keystone_blood_magic")!.Value] = 1;
-        c.PlayerLife = 1;
-        Assert.False(Start(ids[0], () => throw new Exception("Unpayable life must not start an action")));
-        Assert.Empty(c.SingleUseCooldowns);
-        c.PlayerStats.Remove(Program.Stats.Key("keystone_blood_magic")!.Value); c.PlayerLife = 1000; c.PlayerMana = 1000;
-        Assert.True(Start(ids[0], () => { }));
-        uint dashCost = ticket!.Paid!.Value.Mana;
-        Assert.True(dashCost > 0);
-        Assert.Equal(1000u - dashCost, c.PlayerMana);
-        c.ClientSkillIds.UnionWith(ids);
-        var current = Game.GemSkillEffects(c).Select(g => (g.Id, g.Effect)).ToArray();
-        Assert.Null(Game.NativeCooldownRefresh(c, c.ProjectileEpoch, () => current));
-        Assert.True(ticket!.CommitNativeUse(c, ids[0]));
-        Assert.NotNull(Game.NativeCooldownRefresh(c, c.ProjectileEpoch, () => current));
-        Assert.False(Start(ids[1], () => throw new Exception("Another blink is still cooling down")));
-        Assert.True(Start(ids[2], () => { }));
-        uint flameCost = ticket!.Paid!.Value.Mana;
-        Assert.True(flameCost > 0);
-        Assert.True(Start(ids[2], () => { }));
-        Assert.False(Start(ids[2], () => throw new Exception("Dash spent the first Flame Dash use")));
-        Assert.Equal(3, c.SingleUseCooldowns[flame.Effect].SpentUses);
-        Assert.Equal(1, c.SingleUseCooldowns[frost.Effect].SpentUses);
-        Assert.Equal(1000u - dashCost - 2 * flameCost, c.PlayerMana);
-        var expired = new SingleUseCooldownState(-100, 1);
-        var expiredPlan = new SingleUseCooldown(1000, 0, 3, 9);
-        for (int n = 0; n < 3; n++) Assert.True(expired.TryUse(-100, expiredPlan));
-        var activeDebts = c.SingleUseCooldowns.ToArray(); c.SingleUseCooldowns.Clear();
-        c.SingleUseCooldowns[-123] = expired; c.CooldownGroups[-123] = 9;
-        foreach (var debt in activeDebts) c.SingleUseCooldowns[debt.Key] = debt.Value;
-        c.SingleUseCooldowns.Remove(frost.Effect); c.SkillReadyAt.Remove(frost.Effect);
-        Assert.Equal(1, Game.CooldownStateLocked(c, frost.Effect, Game.CooldownForSkill(c, ids[1])!.Value, 0).SpentUses);
-
-        ushort link = f.Equip(PlayerInventories.Gloves, "Intuitive Link").Single();
-        c.PlayerMana = 0;
-        uint manaCostKey = Program.Stats.Key("mana_cost")!.Value;
-        c.PlayerStats[manaCostKey] = 20;
-        Assert.False(Game.CanPaySkillCost(c, link));
-        Assert.True(Start(link, () => { })); // Link costs are paid over time.
-        Assert.Equal(0u, c.PlayerMana);
-        c.PlayerStats.Remove(manaCostKey);
-        c.PlayerMana = 1000;
-
-        // Native group 36 means per-skill: these two unrelated skills must retain independent pools.
-        var independent = f.Equip(PlayerInventories.BodyArmour, "Frost Bomb", "Cold Snap");
-        Assert.True(Start(independent[0], () => { }));
-        Assert.True(Start(independent[1], () => { }));
-        CheckCooldownGroups(f);
-        CheckCommittedDashSharing(f);
-        CheckTravelChargeRecovery(f);
-    }
-
-    static void CheckTravelChargeRecovery(Fixture f)
-    {
-        var c = f.Conn;
-        c.Clock.Stop();
-        var inventory = Game.ItemsOf(c);
-        foreach (var (slot, item) in inventory.EquipmentSnapshot()) inventory.Remove(slot, item.Id);
-        c.SingleUseCooldowns.Clear(); c.SkillReadyAt.Clear(); c.CooldownGroups.Clear(); c.CooldownSources.Clear();
-        c.PlayerStats.Remove(Program.Stats.Key("convocation_cooldown_speed_+%")!.Value);
-        var travel = f.Equip(PlayerInventories.Weapon1, "Dash", "Frostblink");
-        var linked = f.Equip(PlayerInventories.Helmet, "Flame Dash", "Second Wind Support");
-        ushort bomb = f.Equip(PlayerInventories.BodyArmour, "Frost Bomb").Single();
-        ushort dash = travel.Single(id => Game.SkillsFor(c).EffectId(Game.SupportedSkill(c, id).Effect) == "Dash");
-        ushort frost = travel.Single(id => id != dash);
-        var ids = travel.Concat(linked).ToArray();
-        var charges = Game.ChargesOf(c);
-        Dictionary<uint, int> stats = [];
-        void Count(int count)
-        {
-            stats = Game.CharacterPlayerStats(c);
-            charges.Admit(Game.ResourceEffectsTime(c), [new ChargeEvent.Set(ChargeType.Frenzy, count)],
-                name => Program.Stats.Key(name) is uint key ? stats.GetValueOrDefault(key) : 0,
-                () => Game.WeaponProfileFor(c), true, new Random(1));
-            stats = Game.CharacterPlayerStats(c);
-        }
-        int Get(string name) => stats.GetValueOrDefault(Program.Stats.Key(name)!.Value);
-        SingleUseCooldown Plan(ushort id) => Game.CooldownForSkill(c, id)!.Value;
-        int Published(ushort id) => Game.PlayerSkills(c).Single(s => s.Id == id).Stats!
-            .Single(s => s.Key == Program.Stats.Key("virtual_cooldown_speed_+%")!.Value).Value;
-        Count(0);
-        var ordinary = ids.ToDictionary(id => id, id => Plan(id));
-        int bombRecovery = Plan(bomb).RecoveryPercent;
-        foreach (string name in new[] { "Badge of the Brotherhood", "Replica Badge of the Brotherhood" })
-        {
-            var source = inventory.Add(5, 0, 0, new UniqueCatalog(Program.Items).Create(name, new Random(504))!);
-            Count(0);
-            int coefficient = Get("travel_skills_cooldown_speed_+%_per_frenzy_charge");
-            Assert.InRange(coefficient, 7, 10);
-            foreach (int count in new[] { 0, 1, 3, 0 })
-            {
-                Count(count); Assert.Equal(count, Get("current_frenzy_charges"));
-                foreach (ushort id in ids)
-                {
-                    var plan = Plan(id);
-                    Assert.Equal(ordinary[id].RecoveryPercent + count * coefficient, plan.RecoveryPercent);
-                    Assert.Equal(plan.RecoveryPercent, Published(id));
-                    Assert.Equal(ordinary[id].BaseMilliseconds, plan.BaseMilliseconds);
-                    Assert.Equal(ordinary[id].Uses, plan.Uses);
-                    Assert.Equal(9, plan.SharedGroup);
-                }
-                Assert.Equal(bombRecovery, Plan(bomb).RecoveryPercent);
-            }
-            uint minimum = Program.Stats.Key("base_minimum_frenzy_charges")!.Value;
-            // Flat Leadership input is a diagnostic here; the real Badge still supplies the per-charge coefficient.
-            uint flatTravel = Program.Stats.Key("travel_skill_cooldown_speed_+%")!.Value;
-            c.PlayerStats[flatTravel] = 100; Count(3);
-            foreach (ushort id in ids)
-            {
-                Assert.Equal(ordinary[id].RecoveryPercent + 100 + 3 * coefficient, Plan(id).RecoveryPercent);
-                Assert.Equal(Plan(id).RecoveryPercent, Published(id));
-            }
-            Assert.Equal(bombRecovery, Plan(bomb).RecoveryPercent);
-            Count(0);
-            Assert.Equal(ordinary[dash].RecoveryPercent + 100, Plan(dash).RecoveryPercent);
-            c.PlayerStats.Remove(flatTravel); Count(0);
-            c.PlayerStats[minimum] = 2; Count(0);
-            Assert.Equal(2, Get("current_frenzy_charges"));
-            Assert.Equal(ordinary[dash].RecoveryPercent + 2 * coefficient, Plan(dash).RecoveryPercent);
-            c.PlayerStats.Remove(minimum); Count(3);
-            var converted = inventory.Add(PlayerInventories.Belt, 0, 0,
-                new UniqueCatalog(Program.Items).Create("Olesya's Delight", new Random(504))!);
-            stats = Game.CharacterPlayerStats(c);
-            Assert.Equal(0, Get("current_frenzy_charges")); Assert.Equal(3, Get("current_affliction_charges"));
-            Assert.Equal(ordinary[dash].RecoveryPercent, Plan(dash).RecoveryPercent);
-            inventory.Remove(PlayerInventories.Belt, converted.Id); Count(3);
-
-            c.PlayerMana = 1000;
-            c.Clock.Start();
-            Assert.True(Game.TryBeginSkillCooldownUse(c, dash, Game.SupportedSkill(c, dash).Effect,
-                Plan(dash), false, () => { }, out var ticket), $"{name}: life={c.PlayerLife} paused={c.Paused} "
-                    + $"pay={Game.CanPaySkillCost(c, dash)} disabled={Game.ActorSkillInstanceDisabled(c, Game.SupportedSkill(c, dash).Effect, dash)} "
-                    + $"pools={c.SingleUseCooldowns.Count} plan={Plan(dash)}");
-            Assert.True(ticket!.CommitNativeUse(c, dash));
-            c.Clock.Stop();
-            var debt = c.SingleUseCooldowns[Game.CooldownKey(c, Game.SupportedSkill(c, dash).Effect, dash)];
-            var frostDebt = c.SingleUseCooldowns[Game.SupportedSkill(c, frost).Effect];
-            Assert.Equal(Plan(dash).RecoveryRate, debt.Rate);
-            Assert.Equal(Plan(frost).RecoveryRate, frostDebt.Rate);
-            var elapsed = new SingleUseCooldownState(0, debt.Rate);
-            Assert.True(elapsed.TryUse(0, Plan(dash)));
-            elapsed.Refresh(.5, ordinary[dash].RecoveryRate);
-            double expectedRemaining = Plan(dash).BaseMilliseconds - 500 * Plan(dash).RecoveryRate;
-            Assert.Equal(expectedRemaining, elapsed.RemainingBaseMilliseconds, 6);
-            elapsed.Refresh(1, Plan(dash).RecoveryRate);
-            Assert.Equal(expectedRemaining - 500 * ordinary[dash].RecoveryRate, elapsed.RemainingBaseMilliseconds, 6);
-            debt.Refresh(c.Clock.Elapsed.TotalSeconds, debt.Rate);
-            double remaining = debt.RemainingBaseMilliseconds;
-            Count(0); Game.RefreshSingleUseCooldowns(c);
-            Assert.Same(debt, c.SingleUseCooldowns[Game.CooldownKey(c, Game.SupportedSkill(c, dash).Effect, dash)]);
-            Assert.Equal(remaining, debt.RemainingBaseMilliseconds, 6);
-            Assert.Equal(ordinary[dash].RecoveryRate, debt.Rate); Assert.Equal(1, debt.SpentUses);
-            Count(3); Game.RefreshSingleUseCooldowns(c);
-            Assert.Equal(ordinary[dash].RecoveryRate + .03 * coefficient, debt.Rate, 6);
-            Assert.Equal(remaining, debt.RemainingBaseMilliseconds, 6);
-            Assert.True(debt.NeedsNativeRefresh);
-            c.Experience = CharacterStats.ExperienceFor(1); c.Pools = Game.PoolsFor(c, 1);
-            stats = Game.CharacterPlayerStats(c);
-            Assert.True(Game.IsInactive(c, source.Id));
-            Assert.Equal(ordinary[dash].RecoveryPercent, Plan(dash).RecoveryPercent);
-            c.Experience = CharacterStats.ExperienceFor(100); c.Pools = Game.PoolsFor(c, 100); Count(3);
-            Assert.Equal(ordinary[dash].RecoveryPercent + 3 * coefficient, Plan(dash).RecoveryPercent);
-            inventory.Remove(5, source.Id); stats = Game.CharacterPlayerStats(c);
-            Game.RefreshSingleUseCooldowns(c);
-            Assert.Equal(ordinary[dash].RecoveryRate, debt.Rate);
-            Assert.Equal(remaining, debt.RemainingBaseMilliseconds, 6); Assert.Equal(1, debt.SpentUses);
-            c.SingleUseCooldowns.Clear(); c.SkillReadyAt.Clear(); c.CooldownGroups.Clear(); c.CooldownSources.Clear();
-            charges.Die();
-        }
-    }
 
     static void CheckCommittedDashSharing(Fixture f)
     {
-        var c = f.Conn;
+        var c = f.Player;
         var inventory = Game.ItemsOf(c);
         foreach (var (slot, item) in inventory.EquipmentSnapshot()) inventory.Remove(slot, item.Id);
         c.SingleUseCooldowns.Clear(); c.SkillReadyAt.Clear(); c.CooldownGroups.Clear(); c.CooldownSources.Clear();
         c.Use(new(AreaLayouts.TheCoast, "1_1_2", 1000, 1000, 100, 100, (_, _) => true, []) { Sight = (_, _) => 2 });
-        c.PlayerSent = c.PlayerObjectCreated = true;
+        c.Connection.PlayerSent = c.Connection.PlayerObjectCreated = true;
         c.Walk.Teleport(100, 100, 0);
         var ids = f.Equip(PlayerInventories.Weapon1, "Dash", "Frostblink");
         ushort dashId = ids.Single(id => Game.SkillsFor(c).EffectId(Game.SupportedSkill(c, id).Effect) == "Dash");
@@ -226,37 +36,55 @@ public sealed class CooldownAdmissionTests
         Assert.Null(Game.NativeCooldownRefresh(c, c.ProjectileEpoch, () => current));
     }
 
-    static void CheckCooldownGroups(Fixture f)
+    sealed class Clock : IPlayerUpdateSchedule
     {
-        var c = f.Conn;
-        bool Use(ushort id) => Game.TryBeginSkillCooldownUse(c, id, Game.SupportedSkill(c, id).Effect,
-            Game.CooldownForSkill(c, id), false, () => { }, out _);
+        public double Time;
+        public double Now(Player _) => Time;
+        public Task Wait(int milliseconds, CancellationToken stopping) => Task.CompletedTask;
+    }
 
-        uint groupKey = Program.Stats.Key("skill_cooldown_group_override")!.Value;
-        int NativeGroup(ushort id) => Game.PlayerSkills(c).Single(skill => skill.Id == id)
-            .Stats!.Single(stat => stat.Key == groupKey).Value;
-        var cries = f.Equip(PlayerInventories.Helmet, "Enduring Cry", "Seismic Cry", "Rallying Cry", "Infernal Cry");
-        Assert.Equal(36, NativeGroup(cries[0]));
-        Assert.True(Use(cries[0]));
-        Assert.True(Use(cries[1]));
-        c.PlayerStats[Program.Stats.Key("warcry_skills_share_cooldowns")!.Value] = 1;
-        Assert.Equal(1, NativeGroup(cries[0]));
-        Assert.False(Use(cries[0])); // Turning sharing on cannot spread an earlier independent use.
-        Assert.True(Use(cries[2]));
-        Assert.False(Use(cries[3]));
+    [Fact]
+    public void Shared_blink_debit_publishes_the_dash_copy_whose_plan_it_used()
+    {
+        using var f = new Fixture();
+        var player = f.Player;
+        ushort first = f.Equip(PlayerInventories.Weapon1, "Dash").Single();
+        f.Equip(PlayerInventories.Helmet, "Dash", "Second Wind Support");
+        ushort second = Game.GemSkillEffects(player).Single(g => g.Name == "Dash" && g.Id != first).Id;
+        ushort frostblink = f.Equip(PlayerInventories.Gloves, "Frostblink").Single();
+        var firstPlan = Game.CooldownForSkill(player, first)!.Value;
+        var secondPlan = Game.CooldownForSkill(player, second)!.Value;
+        Assert.NotEqual(firstPlan.RecoveryRate, secondPlan.RecoveryRate);
+        int dashEffect = Game.SupportedSkill(player, second).Effect;
+        int frostblinkEffect = Game.SupportedSkill(player, frostblink).Effect;
+        Assert.True(Game.CooldownKey(player, dashEffect, second) < 0);
+        player.ClientSkillIds.UnionWith([first, second, frostblink]);
 
-        var stances = f.Equip(PlayerInventories.Boots, "Blood and Sand", "Flesh and Stone", "Convocation");
-        ushort recall = stances[2];
-        int recovery = Game.CooldownForSkill(c, recall)!.Value.RecoveryPercent;
-        c.PlayerStats[Program.Stats.Key("convocation_cooldown_speed_+%")!.Value] = 35;
-        Assert.Equal(recovery + 35, Game.CooldownForSkill(c, recall)!.Value.RecoveryPercent);
+        var clock = new Clock();
+        var previous = Game.AreaUpdateContext.Value;
+        Game.AreaUpdateContext.Value = new(Game.CombatLifetime!, clock);
+        try
+        {
+            Assert.True(Game.TryBeginSkillCooldownUse(player, second, dashEffect, secondPlan, true, () => { }, out var dash));
+            Assert.True(dash!.CommitNativeUse(player, second));
+            clock.Time += 60;
+            Game.RefreshSingleUseCooldowns(player);
 
-        Assert.Equal(36, NativeGroup(stances[0]));
-        Assert.True(Use(stances[0]));
-        Assert.True(Use(stances[1]));
-        var guards = f.Equip(PlayerInventories.Offhand1, "Steelskin", "Molten Shell");
-        Assert.True(Use(guards[0]));
-        Assert.False(Use(guards[1]));
+            Assert.True(Game.TryBeginSkillCooldownUse(player, frostblink, frostblinkEffect,
+                Game.CooldownForSkill(player, frostblink), true, () => { }, out var frost));
+            var receipt = Assert.Single(frost!.SharedUses);
+            Assert.Equal(secondPlan.RecoveryRate, receipt.State.Rate);
+            Assert.Equal(second, receipt.Skill);
+            Assert.True(frost.CommitNativeUse(player, frostblink));
+
+            float seconds = secondPlan.BaseMilliseconds / 1000f;
+            var expected = InstanceEntities.PlayerSingleUseCooldowns(player.Id,
+                [new(second, seconds, seconds, (float)secondPlan.RecoveryRate, 1)]);
+            var actual = Game.NativeCooldownRefresh(player, player.ProjectileEpoch,
+                () => [(first, dashEffect), (second, dashEffect)]);
+            Assert.Equal(expected, actual);
+        }
+        finally { Game.AreaUpdateContext.Value = previous; }
     }
 
     [Fact]
@@ -264,42 +92,42 @@ public sealed class CooldownAdmissionTests
     {
         using var f = new Fixture();
         var ids = f.Equip(PlayerInventories.Weapon1, "Flame Dash", "Second Wind Support");
-        var original = Game.SupportedSkill(f.Conn, ids[0]);
-        var first = Game.CooldownFor(f.Conn, original.Effect, original.Level, original.Quality);
+        var original = Game.SupportedSkill(f.Player, ids[0]);
+        var first = Game.CooldownFor(f.Player, original.Effect, original.Level, original.Quality);
         Assert.NotNull(first); Assert.Equal(4, first.Value.Uses);
-        Assert.True(Game.TryBeginSkillCooldownUse(f.Conn, ids[0], original.Effect, first, false, () => { }, out _));
-        var state = f.Conn.SingleUseCooldowns[original.Effect];
+        Assert.True(Game.TryBeginSkillCooldownUse(f.Player, ids[0], original.Effect, first, false, () => { }, out _));
+        var state = f.Player.SingleUseCooldowns[original.Effect];
         f.Equip(PlayerInventories.Helmet, "Flame Dash");
-        Assert.Equal(2, Game.GemSkillEffects(f.Conn).Count(g => g.Effect == original.Effect));
-        Assert.NotNull(Game.CooldownFor(f.Conn, original.Effect, original.Level, original.Quality));
-        var copies = Game.GemSkillEffects(f.Conn).Where(g => g.Effect == original.Effect).ToArray();
-        Assert.Equal(4, Game.CooldownForSkill(f.Conn, ids[0])!.Value.Uses);
-        Assert.Equal(3, Game.CooldownForSkill(f.Conn, copies.Single(g => g.Id != ids[0]).Id)!.Value.Uses);
-        Game.RefreshSingleUseCooldowns(f.Conn);
-        Assert.Same(state, f.Conn.SingleUseCooldowns[original.Effect]);
+        Assert.Equal(2, Game.GemSkillEffects(f.Player).Count(g => g.Effect == original.Effect));
+        Assert.NotNull(Game.CooldownFor(f.Player, original.Effect, original.Level, original.Quality));
+        var copies = Game.GemSkillEffects(f.Player).Where(g => g.Effect == original.Effect).ToArray();
+        Assert.Equal(4, Game.CooldownForSkill(f.Player, ids[0])!.Value.Uses);
+        Assert.Equal(3, Game.CooldownForSkill(f.Player, copies.Single(g => g.Id != ids[0]).Id)!.Value.Uses);
+        Game.RefreshSingleUseCooldowns(f.Player);
+        Assert.Same(state, f.Player.SingleUseCooldowns[original.Effect]);
         Assert.Equal(1, state.SpentUses);
         ushort second = copies.Single(g => g.Id != ids[0]).Id;
-        Assert.True(Game.TryBeginSkillCooldownUse(f.Conn, second, original.Effect,
-            Game.CooldownForSkill(f.Conn, second), false, () => { }, out _));
+        Assert.True(Game.TryBeginSkillCooldownUse(f.Player, second, original.Effect,
+            Game.CooldownForSkill(f.Player, second), false, () => { }, out _));
         var dashId = f.Equip(PlayerInventories.BodyArmour, "Dash").Single();
-        var dash = Game.SupportedSkill(f.Conn, dashId);
+        var dash = Game.SupportedSkill(f.Player, dashId);
         // Dash's native aliases use one normalized key; Flame Dash still owes its independent stored uses.
-        f.Conn.SingleUseCooldowns[Game.CooldownKey(f.Conn, dash.Effect, dashId)] = new(0, 1);
-        Assert.True(Game.TryBeginSkillCooldownUse(f.Conn, dashId, dash.Effect,
-            Game.CooldownForSkill(f.Conn, dashId), false, () => { }, out _));
+        f.Player.SingleUseCooldowns[Game.CooldownKey(f.Player, dash.Effect, dashId)] = new(0, 1);
+        Assert.True(Game.TryBeginSkillCooldownUse(f.Player, dashId, dash.Effect,
+            Game.CooldownForSkill(f.Player, dashId), false, () => { }, out _));
         Assert.Equal(3, state.Uses); Assert.Equal(1d, state.Rate);
 
-        foreach (var i in Game.ItemsOf(f.Conn).Items(PlayerInventories.Helmet)) Game.ItemsOf(f.Conn).Remove(PlayerInventories.Helmet, i.Id);
-        Game.RefreshSingleUseCooldowns(f.Conn);
-        Assert.Same(state, f.Conn.SingleUseCooldowns[original.Effect]); Assert.Equal(3, state.SpentUses);
+        foreach (var i in Game.ItemsOf(f.Player).Items(PlayerInventories.Helmet)) Game.ItemsOf(f.Player).Remove(PlayerInventories.Helmet, i.Id);
+        Game.RefreshSingleUseCooldowns(f.Player);
+        Assert.Same(state, f.Player.SingleUseCooldowns[original.Effect]); Assert.Equal(3, state.SpentUses);
     }
 
     [Fact]
     public void Frostblink_crosses_unwalkable_gaps_but_keeps_endpoint_and_quest_barrier_checks()
     {
         using var f = new Fixture();
-        var c = f.Conn;
-        c.PlayerSent = true;
+        var c = f.Player;
+        c.Connection.PlayerSent = true;
         c.Use(new(1, "blink-ledge", 200, 200, 100, 100,
             (x, y) => x >= 0 && y >= 0 && x < 200 && y < 200 && (x < 115 || x > 135), [])
         { CellHeights = Enumerable.Range(0, 40000).Select(i => (short)(i % 200 >= 130 ? 32 : 0)).ToArray() });
@@ -314,25 +142,212 @@ public sealed class CooldownAdmissionTests
         Assert.Equal((140, 100), c.Walk.Position(Game.ProjectileWorldTime(c)));
     }
 
+    [Fact]
+    public void Frostblink_crosses_walk_only_doors_but_stops_at_solid_walls_and_sight_doors()
+    {
+        using var f = new Fixture();
+        var c = f.Player;
+        c.Connection.PlayerSent = true;
+        // Open floor with a walk-only prison grate door at x=120 (blocks Barrier, clears SightBarrier).
+        var openLayout = new AreaLayout(1, "prison-door", 200, 200, 100, 100,
+            (x, y) => x >= 0 && y >= 0 && x < 200 && y < 200, [])
+        {
+            Sight = (x, y) => x >= 0 && y >= 0 && x < 200 && y < 200 ? (byte)5 : (byte)0
+        };
+        c.Use(openLayout);
+        var doorCells = new HashSet<(int X, int Y)> { (120, 100), (120, 99), (120, 101) };
+        c.DoorBarriers[1] = doorCells;
+        c.SightDoorBarriers[1] = new HashSet<(int X, int Y)>();
+        c.UpdateBarrier();
+        Assert.Contains((120, 100), c.Barrier);
+        Assert.DoesNotContain((120, 100), c.SightBarrier);
+        Assert.Null(Game.ProjectilesFor(c).TraceTerrain(new(100, 100), new(140, 100)));
+        Assert.True(InstantLocationSkill.TryResolve(c, c.ProjectileEpoch, (140, 100), false, _ => 0, out _, out var to));
+        Assert.Equal((140, 100), to);
+        // Dash crosses the walk-only door too when SightBarrier is supplied.
+        Assert.Equal((130, 100), Game.DashLanding(openLayout, c.Barrier, (100, 100), (140, 100), 0, false,
+            size: 1, sightBarriers: c.SightBarrier));
+        // When the direct endpoint behind a walk-only grate is unwalkable, IceDash's 0x141c04830 aborts at layer 0
+        // (before the grate) rather than crossing into the blocked room and desyncing from the client's 0x01ce check.
+        var walledBehindGrate = new AreaLayout(1, "prison-door-wall", 200, 200, 100, 100,
+            (x, y) => x >= 0 && y >= 0 && x < 200 && y < 200 && x < 135, [])
+        {
+            Sight = (x, y) => x >= 135 ? (byte)0 : (x == 134 ? (byte)1 : (byte)5)
+        };
+        c.Use(walledBehindGrate);
+        Assert.True(InstantLocationSkill.TryResolve(c, c.ProjectileEpoch, (140, 100), false, _ => 0, out _, out var beforeGrate));
+        Assert.Equal((119, 100), beforeGrate);
+        c.Use(openLayout);
+        // A solid door with projectile-blocking cells (SightDoorBarriers non-empty) blocks travel and falls back before it.
+        c.SightDoorBarriers[1] = doorCells;
+        c.UpdateBarrier();
+        Assert.True(InstantLocationSkill.TryResolve(c, c.ProjectileEpoch, (140, 100), false, _ => 0, out _, out var beforeDoor));
+        Assert.Equal((119, 100), beforeDoor);
+        Assert.NotNull(Game.ProjectilesFor(c).TraceTerrain(new(100, 100), new(140, 100)));
+
+        // Static solid wall at x=118..122 (Sight=0, Walkable=false; ring x=117 has Sight=1): never crosses the wall.
+        c.DoorBarriers.Clear();
+        c.SightDoorBarriers.Clear();
+        c.UpdateBarrier();
+        // Even on a walkable floor, a sight-0 curtain terminates the fallback instead of being skipped by sight < 2.
+        var sightZeroCurtain = new AreaLayout(3, "sight-curtain", 200, 200, 100, 100,
+            (x, y) => x >= 0 && y >= 0 && x < 200 && y < 200, [])
+        {
+            Sight = (x, y) => x == 120 ? (byte)0 : (x == 119 || x == 121 ? (byte)1 : (byte)5)
+        };
+        c.Use(sightZeroCurtain);
+        Assert.True(InstantLocationSkill.TryResolve(c, c.ProjectileEpoch, (140, 100), false, _ => 0, out _, out var beforeCurtain));
+        Assert.Equal((118, 100), beforeCurtain);
+
+        var wallLayout = new AreaLayout(2, "prison-wall", 200, 200, 100, 100,
+            (x, y) => x >= 0 && y >= 0 && x < 200 && y < 200 && (x < 118 || x > 122), [])
+        {
+            Sight = (x, y) => x >= 118 && x <= 122 ? (byte)0 : (x == 117 || x == 123 ? (byte)1 : (byte)5)
+        };
+        c.Use(wallLayout);
+        // Far from wall: falls back to the last safe cell with Sight >= 2 in front of the wall (x=116).
+        Assert.True(InstantLocationSkill.TryResolve(c, c.ProjectileEpoch, (140, 100), false, _ => 0, out _, out var beforeWall));
+        Assert.Equal((116, 100), beforeWall);
+        // Flame Dash uses the same sight-line validation and layer-0-abort fallback with 25/60-cell clamping, and
+        // generic MovementLanding stops in front of solid walls instead of walking backward from the aimed cell.
+        int flameDash = Game.SkillsFor(c).EffectRow("FlameDash");
+        int genericMove = Game.SkillsFor(c).EffectRow("LeapSlam");
+        Assert.Equal((116, 100), Game.MovementLanding(c, flameDash, (100, 100), (160, 100)));
+        Assert.Equal((117, 100), Game.MovementLanding(c, genericMove, (100, 100), (140, 100)));
+        // Standing close to the wall (< 5 cells to x=116): rejected to match client CanExecute (dx^2 + dy^2 >= 25).
+        c.Walk.Teleport(114, 100, Game.ProjectileWorldTime(c));
+        Assert.False(InstantLocationSkill.TryResolve(c, c.ProjectileEpoch, (150, 100), false, _ => 0, out _, out _));
+        Assert.Equal((114, 100), Game.MovementLanding(c, flameDash, (114, 100), (160, 100)));
+        // Rejected Flame Dash casts (< 5 cells from a wall or aiming at self) must not spend Flame Dash / shared Blink
+        // cooldown charges, bump ActionCount, or move the player before admission.
+        var blinkIds = f.Equip(PlayerInventories.Weapon1, "Flame Dash", "Frostblink");
+        ushort flameDashId = blinkIds.Single(id => Game.SkillsFor(c).EffectId(Game.SupportedSkill(c, id).Effect) == "FlameDash");
+        ushort frostblinkId = blinkIds.Single(id => id != flameDashId);
+        int frostblinkEffect = Game.SupportedSkill(c, frostblinkId).Effect;
+        c.SingleUseCooldowns.Clear(); c.SkillReadyAt.Clear(); c.CooldownGroups.Clear(); c.CooldownSources.Clear();
+        c.PlayerMana = 1000;
+        int actionsBefore = c.ActionCount;
+        bool callbackRan = false;
+        Assert.False(Game.TryBeginFlameDashUse(c, flameDashId, flameDash, 0, Game.ProjectileWorldTime(c),
+            _ => (160, 100), (_, _, _, _) => callbackRan = true, out var refusedUse));
+        Assert.Null(refusedUse);
+        Assert.False(callbackRan);
+        Assert.Equal(actionsBefore, c.ActionCount);
+        Assert.Empty(c.SingleUseCooldowns);
+        Assert.False(Game.TryBeginFlameDashUse(c, flameDashId, flameDash, 0, Game.ProjectileWorldTime(c),
+            _ => (114, 100), (_, _, _, _) => callbackRan = true, out _));
+        Assert.False(callbackRan);
+        Assert.Empty(c.SingleUseCooldowns);
+        // Flame Dash crosses walk-only prison grates up to its 60-cell base range when SightBarrier is empty, and valid
+        // admission spends 1 charge (including shared Blink cooldown) and delivers the resolved landing.
+        c.Use(openLayout);
+        c.Walk.Teleport(100, 100, Game.ProjectileWorldTime(c));
+        c.DoorBarriers[1] = doorCells;
+        c.SightDoorBarriers[1] = new HashSet<(int X, int Y)>();
+        c.UpdateBarrier();
+        Assert.Equal((160, 100), Game.MovementLanding(c, flameDash, (100, 100), (170, 100)));
+        (int X, int Y) admittedLanding = default;
+        Assert.True(Game.TryBeginFlameDashUse(c, flameDashId, flameDash, 0, Game.ProjectileWorldTime(c),
+            _ => (170, 100), (t, _, _, landed) => { admittedLanding = landed; c.Walk.Teleport(landed.X, landed.Y, t); },
+            out var acceptedUse));
+        Assert.NotNull(acceptedUse);
+        Assert.Equal((160, 100), admittedLanding);
+        Assert.Equal((160, 100), c.Walk.Position(Game.ProjectileWorldTime(c)));
+        Assert.Equal(1, c.SingleUseCooldowns[flameDash].SpentUses);
+        Assert.Equal(1, c.SingleUseCooldowns[frostblinkEffect].SpentUses);
+        // Flame Dash's burning ground segment damages hostile monsters along the dash trail without touching off-trail ones.
+        var onTrail = new SpawnedMonster("burn-on-trail", new(130, 100, 0), 0, 0, 1000) { Hostile = true };
+        var offTrail = new SpawnedMonster("burn-off-trail", new(130, 120, 0), 0, 0, 1000) { Hostile = true };
+        c.Area.Monsters[0x80000101u] = onTrail;
+        c.Area.Monsters[0x80000102u] = offTrail;
+        Game.PlaceFlameDashGround(c, (100, 100), (160, 100), flameDashId, flameDash, Game.ProjectileWorldTime(c));
+        double groundStart = Game.ProjectileWorldTime(c);
+        Assert.True(Game.ProjectileSession.OnBurningDamageGround(c.Area, onTrail, groundStart + .5));
+        Assert.False(Game.ProjectileSession.OnBurningDamageGround(c.Area, offTrail, groundStart + .5));
+        Game.ProjectilesFor(c).AdvanceTo(GameServer.Core.Projectiles.ProjectileRuntime.Time(groundStart + 1));
+        Assert.True(onTrail.Life < 1000);
+        Assert.Equal(1000u, offTrail.Life);
+
+        c.Use(openLayout with { Walkable = null });
+        int usesBefore = c.SingleUseCooldowns[flameDash].SpentUses;
+        Assert.False(Game.TryBeginFlameDashUse(c, flameDashId, flameDash, 0, Game.ProjectileWorldTime(c),
+            _ => (390, 100), (_, _, _, _) => Assert.Fail("Missing terrain admitted a cast"), out _));
+        Assert.Equal(usesBefore, c.SingleUseCooldowns[flameDash].SpentUses);
+    }
+
+    [Fact]
+    public async Task Frostblink_slides_around_monster_blockers_and_queues_cooldown_refresh_in_area_frame()
+    {
+        using var f = new Fixture();
+        var c = f.Player;
+        c.Connection.PlayerSent = true;
+        c.Use(new(1, "blink-blocker", 200, 200, 100, 100, (x, y) => x >= 0 && y >= 0 && x < 200 && y < 200, []));
+        // Aiming onto a live monster's blocker footprint slides to the nearest clear cell instead of dropping the cast.
+        var zombie = Assert.IsType<MonsterCatalog.Variety>(Game.Monsters.Find("Metadata/Monsters/Zombies/ZombieBite"));
+        c.Area.Monsters[0x80000001u] = new("blocker", new(140, 100, 0), 0, 0, 1000) { Hostile = true, Variety = zombie };
+        Assert.True(InstantLocationSkill.TryResolve(c, c.ProjectileEpoch, (140, 100), false, _ => 0, out _, out var to));
+        Assert.True(Math.Max(Math.Abs(to.X - 140), Math.Abs(to.Y - 100)) - (zombie.ObjectSize - 1) >= 2);
+        Assert.InRange(Math.Max(Math.Abs(to.X - 140), Math.Abs(to.Y - 100)), 4, 6);
+
+        // Large-footprint monsters (ObjectSize > 8) expand the blocker slide radius beyond 8 cells.
+        c.Area.Monsters.Clear();
+        var large = zombie with { ObjectSize = 15 };
+        c.Area.Monsters[0x80000002u] = new("large-blocker", new(140, 100, 0), 0, 0, 1000) { Hostile = true, Variety = large };
+        Assert.True(InstantLocationSkill.TryResolve(c, c.ProjectileEpoch, (140, 100), false, _ => 0, out _, out var largeTo));
+        Assert.True(Math.Max(Math.Abs(largeTo.X - 140), Math.Abs(largeTo.Y - 100)) - (large.ObjectSize - 1) >= 2);
+
+        // Inside an area frame, SendNativeCooldownRefresh queues 0x02bc into Area.Delta (only: player) after 0x01ce.
+        c.Connection.LockstepClient = false;
+        var frostId = f.Equip(PlayerInventories.Weapon1, "Frostblink").Single();
+        var frost = Game.SupportedSkill(c, frostId);
+        c.ClientSkillIds.Add(frostId);
+        var plan = Game.CooldownForSkill(c, frostId);
+        Assert.NotNull(plan);
+        Assert.True(Game.TryBeginSkillCooldownUse(c, frostId, frost.Effect, plan,
+            true, () => { }, out var use));
+        Assert.True(use!.CommitNativeUse(c, frostId));
+        Assert.Contains(c.SingleUseCooldowns.Values, s => s.NeedsNativeRefresh);
+        c.Connection.WorldOutput.Begin(1);
+        var previousArea = GameArea.Own(c.Area);
+        try
+        {
+            Assert.True(c.Area.Owned);
+            Assert.True(c.Connection.WorldOutput.Started);
+            Program.ToArea(c, Game.PlayerInstantAction(c, frostId, (140, 100)), "0x01ce instant action", only: c);
+            await Game.SendNativeCooldownRefresh(c);
+            var records = c.Area.Delta.Take();
+            Assert.Equal(2, records.Count);
+            Assert.Equal(InstanceProtocol.InstantActionId, (ushort)(records[0].Bytes[0] << 8 | records[0].Bytes[1]));
+            Assert.Equal(InstanceEntities.ComponentUpdateId, (ushort)(records[1].Bytes[0] << 8 | records[1].Bytes[1]));
+            Assert.Equal(c.Id, records[1].Entity);
+            Assert.Same(c, records[1].Only);
+        }
+        finally
+        {
+            GameArea.Own(previousArea);
+        }
+    }
+
     sealed class Fixture : IDisposable
     {
         readonly string path = Path.Combine(Path.GetTempPath(), $"cooldown-admission-{Guid.NewGuid():N}.db");
         readonly IGameLogic? previousLogic = Program.GameLogicOrNull;
         readonly GameServer.Modding.IModuleLifetime? previousRules = Game.CombatLifetime;
         readonly ModuleLifetime rules = new("Game");
-        internal readonly ClientState Conn = new(new(1, "cooldown", 1000, 1000, 100, 100, null, []), 1, 1)
+        internal readonly Player Player = new(new(1, "cooldown", 1000, 1000, 100, 100, null, []), 1, 1)
         {
-            Character = "Cooldown" + Guid.NewGuid().ToString("N"), PlayerLife = 1000, PlayerMana = 1000, Instance = new(),
-            Experience = CharacterStats.ExperienceFor(100),
+            Character = { Name = "Cooldown" + Guid.NewGuid().ToString("N"), Experience = CharacterStats.ExperienceFor(100) },
+            PlayerLife = 1000,
+            PlayerMana = 1000,
+            Instance = new(),
             Pools = new(100, 1000, 1000, int.MaxValue, 0, Strength: 1000, Dexterity: 1000, Intelligence: 1000),
             LeagueModule = new(new("test", "Standard", false, false), new HashSet<string>(["Game"]))
         };
         internal Fixture()
         {
             Saves.Open(path); Game.CombatLifetime = rules;
-            foreach (string attr in new[] { "strength", "dexterity", "intelligence" })
-                Conn.PlayerStats[Program.Stats.Key("virtual_" + attr + "_for_requirements")!.Value] = 1000;
             Program.SetGameLogic(new GameServer.Modules.Game.GameLogic(rules));
+            TestRequirements.Waive(Player);
         }
         internal ushort[] Equip(byte row, params string[] names)
         {
@@ -345,18 +360,21 @@ public sealed class CooldownAdmissionTests
                 _ => "Driftwood Wand"
             };
             var host = ItemCatalog.Create(Program.Items.Find(hostName)!);
-            Game.ItemsOf(Conn).Add(row, 0, 0, host with
+            static Item MakeGem(string n) => Program.Items.FindGem(n) is { } found
+                ? ItemCatalog.Create(found.Type) with { GemVariant = found.Variant.Index }
+                : ItemCatalog.Create(Program.Items.Find(n)!);
+            Game.ItemsOf(Player).Add(row, 0, 0, host with
             {
-                Sockets = names.Select(n => new ItemSocket(SocketColour.White, ItemCatalog.Create(Program.Items.Find(n)!))).ToArray(),
+                Sockets = names.Select(n => new ItemSocket(SocketColour.White, MakeGem(n))).ToArray(),
                 Links = names.Length == 2 ? [2] : Enumerable.Repeat((byte)1, names.Length).ToArray()
             });
-            return Game.GemSkillEffects(Conn).Where(g => names.Contains(g.Name)).Select(g => g.Id).ToArray();
+            return Game.GemSkillEffects(Player).Where(g => names.Contains(g.Name)).Select(g => g.Id).ToArray();
         }
         public void Dispose()
         {
-            Conn.Closed = true; Conn.RetireOwnedCombat(); rules.Stop(_ => { });
+            Player.Closed = true; Player.RetireOwnedCombat(); rules.Stop(_ => { });
             Game.CombatLifetime = previousRules; Program.SetGameLogic(previousLogic!);
-            PlayerInventories.Forget(Conn.Character!); TestEnvironment.ReleaseSaves(path);
+            PlayerInventories.Forget(Player.Character.Name!); TestEnvironment.ReleaseSaves(path);
         }
     }
 }

@@ -54,12 +54,17 @@ public static class InstanceProtocol
     /// (0x22 + 0x2bb) to exist already.
     /// </summary>
     /// <remarks>Flag bit 0 (+0x78) is the active weapon set: set = the second (Weapon2 / Offhand2). The handler copies it
-    /// to the session's +0xcd31 (the dispatcher's r13 is the session + 8, so its "[r13+0xcd29]"), as S→C 0xde does.</remarks>
-    public static byte[] EnterArea(IReadOnlyList<InstanceStash.Tab>? stash = null, bool secondWeaponSet = false, byte frameMs = 0)
+    /// to the session's +0xcd31 (the dispatcher's r13 is the session + 8, so its "[r13+0xcd29]"), as S→C 0xde does.
+    /// Flag bit 2 is "this is my own hideout" (→ session +0xcd36); without it the Decorations panel never leaves
+    /// "Loading…" (03-area-and-world.md §5).</remarks>
+    public static byte[] EnterArea(IReadOnlyList<InstanceStash.Tab>? stash = null, bool secondWeaponSet = false,
+        byte frameMs = 0, IReadOnlyList<InstanceStash.Tab>? tradeStash = null, bool ownHideout = false)
     {
         var w = new LoginWriter().U16(EnterAreaId);
         InstanceStash.WriteTabs(w, stash ?? []);
-        return w.U16(0).U16(0).WStr("").Bytes([(byte)(secondWeaponSet ? 0x01 : 0), 0, 0]).U8(frameMs).U8(0).ToArray();
+        InstanceStash.WriteTabs(w, tradeStash ?? []);
+        byte flags = (byte)((secondWeaponSet ? 0x01 : 0) | (ownHideout ? 0x04 : 0));
+        return w.U16(0).WStr("").Bytes([flags, 0, 0]).U8(frameMs).U8(0).ToArray();
     }
 
     /// <summary>C→S 0xdd (3 bytes, built by 0x14216faa0): swap the weapon set. u8: the set wanted (1 the second, 0 the
@@ -95,6 +100,12 @@ public static class InstanceProtocol
 
     public const ushort TickId = 0x1b, PongId = 0x1c, AreaGeneratedId = 0x7d;
 
+    /// <summary>C→S 0x7d (10 bytes, class 0x1435ca2c0, sent by tick 0x14214f1d0 when generation finishes): u32 BE
+    /// tile hash (<c>0x142054070</c>) and u32 BE doodad hash (<c>0x142048e20</c>) from world <c>+0x114</c>. Live
+    /// capture (1_1_town seed 1): <c>007D 43E6886D 8EA8DD43</c> (TileHash 1139181677, DoodadHash 2393431363).</summary>
+    public static (uint TileHash, uint DoodadHash) ReadAreaGenerated(ReadOnlySpan<byte> m) =>
+        (BinaryPrimitives.ReadUInt32BigEndian(m[2..]), BinaryPrimitives.ReadUInt32BigEndian(m[6..]));
+
     /// <summary>
     /// S→C 0x1c (class 0x1435e77a0, read 0x141fa7150; dispatcher case 5 → 0x14215c280): acknowledges the client's 0x1b
     /// ticks. Fields: u16 server delay (ms, subtracted from the measured round trip), u16 index into the client's queue
@@ -109,98 +120,8 @@ public static class InstanceProtocol
     /// 100–500 ms in state 3 by 0x14214f1d0) and 0x7d area generated (two u32 hashes; 10 in all).</summary>
     public const ushort UseSkillAtLocationId = 0x25, ActionStartedId = 0x1ab;
 
-    /// <summary>Encrypted C→S messages whose length is known (live captures 2026-10-16): 0x1b tick, 0x7d area generated,
-    /// 0x25 use skill at location (16), 0x015a and 0x01ef (id only). 0x0099 is 4 bytes (class 0x1435cac90, write
-    /// 0x141f9bc30: two u8, meaning unknown), sent after entering an area together with the chat channel joins
-    /// (<see cref="InstanceChat.JoinChannelId"/>) and 0x0129 (id only); the 20 bytes once taken for 0x0099 were all four.</summary>
-    public static int? KnownClientLength(ushort id) => id switch
-    {
-        InstanceDivination.TurnInId => InstanceDivination.TurnInLength,
-        InstanceDivination.MoveId => InstanceDivination.MoveLength,
-        InstanceDelve.UpgradesRequestId => 2, InstanceDelve.ChartRequestId => 2, InstanceDelve.UpgradeId => 4, InstanceDelve.PurchaseId => 4,
-        InstanceMonsterStatue.CreateId => InstanceMonsterStatue.CreateLength,
-        InstanceItems.CurrencyApplicationForesightRequestId => InstanceItems.CurrencyApplicationForesightRequestLength,
-        InstanceStash.ColourTabId => InstanceStash.ColourTabLength,
-        TickId => 7, AreaGeneratedId => 10, UseSkillAtLocationId => 16, 0x015a => 2, 0x01ef => 2, 0x0099 => 4, 0x0129 => 2,
-        InstanceChat.LinkItemId => InstanceChat.LinkItemLength, InstanceChat.LinkOtherId => InstanceChat.LinkOtherLength,
-        InstanceChat.LinkAnotherId => InstanceChat.LinkAnotherLength,
-        TutorialCompleteId => TutorialCompleteLength,
-        // Primary 3.29.3c writer: 0x141f99e90 (u16 + 4/2/2/4/1/1 bytes).
-        0x0059 => 16, InstanceSocial.TradeRequestId => InstanceSocial.TradeRequestLength,
-        InstanceSocial.TradeRequestAcceptId => InstanceSocial.TradeRequestAcceptLength,
-        InstanceSocial.PartyAcceptId => InstanceSocial.PartyAcceptLength,
-        InstanceSocial.PartyLeaveId => InstanceSocial.PartyLeaveLength,
-        InstanceChat.JoinChannelId => InstanceChat.JoinChannelLength, InstancePantheon.ChooseGodId => InstancePantheon.ChooseGodLength,
-        InstanceWaypoints.VisitDelveHubId => InstanceWaypoints.VisitDelveHubLength, InstanceWaypoints.VisitSanctumId => InstanceWaypoints.VisitSanctumLength,
-        InstanceWaypoints.VisitKingsmarchId => InstanceWaypoints.VisitKingsmarchLength, InstanceWaypoints.VisitHeistHubId => InstanceWaypoints.VisitHeistHubLength,
-        InstanceWaypoints.VisitChayulaHubId => InstanceWaypoints.VisitChayulaHubLength, InstanceWaypoints.VisitDeepwaterHubId => InstanceWaypoints.VisitDeepwaterHubLength,
-        InstanceTransfer.UseSkillOnObjectId => 12, InstanceTransfer.ChooseInstanceId => 3, ResurrectId => 3, InstanceItems.DropItemId => 2,
-        InstanceItems.PickUpItemId => 13, InstanceItems.PlaceItemId => 18,
-        // Ctrl + click with the map device open: a map sends one of these, never 0xe8 (that is the Atlas Idol path).
-        InstanceMapDevice.MoveIntoDeviceId => InstanceMapDevice.MoveItemLength,
-        InstanceMapDevice.MoveOutOfDeviceId => InstanceMapDevice.MoveItemLength,
-        InstanceItems.MissionSlotMoveId or InstanceItems.CraftingSlotMoveId or InstanceItems.LockerMoveId
-            or InstanceItems.ExtractionMoveId or InstanceItems.SocketStorageMoveId => InstanceItems.LeagueWindowMoveLength,
-        InstanceItems.CollectionTakeId => InstanceItems.CollectionTakeLength,
-        InstanceItems.InventoryRequestId => InstanceItems.InventoryRequestLength, InstanceItems.UseItemId => InstanceItems.UseItemLength, InstanceItems.UseItemOnId => InstanceItems.UseItemOnLength, InstanceItems.UseItemOnObjectId => InstanceItems.UseItemOnObjectLength, InstanceItems.UseItemOnPassiveId => InstanceItems.UseItemOnPassiveLength, InstanceItems.UseFlaskId => InstanceItems.UseFlaskLength, InstanceItems.UseItemTypeOnId => InstanceItems.UseItemTypeOnLength,
-        InstanceItems.ItemActionId => InstanceItems.ItemActionLength, InstanceItems.SplitStackId => InstanceItems.SplitStackLength, InstanceItems.SocketGemId => 16,
-        InstanceItems.UnsocketGemId => 17, BindSkillId => 5, AttackInPlaceId => 4, SlotMask52Id => 4, ExitToCharacterSelectId => 2,
-        InstanceItems.LevelUpGemId => 14, InstanceItems.LevelUpAllGemsId => InstanceItems.LevelUpAllGemsLength, InstanceItems.LockGemId => InstanceItems.LockGemLength,
-        InstanceEntities.AllocatePassiveId => 7, InstanceEntities.MasteryEffectId => InstanceEntities.MasteryEffectLength, InstanceEntities.RefundPassiveId => InstanceEntities.RefundPassiveLength,
-        InstanceEntities.CancelBuffId => InstanceEntities.CancelBuffLength,
-        InstanceNpcs.VoteAnswerId => InstanceNpcs.VoteAnswerLength,
-        InstanceEntities.RefundAllPassivesId => 2, InstanceEntities.PanelToggleId => 3, InstanceWaypoints.TravelId => InstanceWaypoints.TravelLength, InstanceNpcs.DialogueClosedId => 2, InstanceNpcs.OptionId => InstanceNpcs.OptionLength, InstanceNpcs.TakeAllRewardsId => InstanceNpcs.TakeAllRewardsLength, InstanceNpcs.TradeAnswerId => InstanceNpcs.TradeAnswerLength, InstanceNpcs.TradeOfferId => InstanceNpcs.TradeOfferLength, InstanceNpcs.TradeTakeBackId => InstanceNpcs.TradeTakeBackLength, InstanceNpcs.TradeMoveAllId => InstanceNpcs.TradeMoveAllLength, InstanceNpcs.TradeAcceptId => InstanceNpcs.TradeAcceptLength, InstanceNpcs.TradeUnacceptId => InstanceNpcs.TradeUnacceptLength, InstanceStash.RequestTabId => InstanceStash.RequestTabLength, InstanceStash.MoveTabId => InstanceStash.MoveTabLength, InstanceStash.DeleteFolderId => InstanceStash.DeleteFolderLength, InstanceStash.MoveToTabId => InstanceStash.MoveToTabLength, InstanceStash.TakeFromTabId => InstanceStash.TakeFromTabLength, InstanceMapDevice.ActivateId => InstanceMapDevice.ActivateLength, InstanceMapDevice.SelectMapId => InstanceMapDevice.SelectMapLength, InstanceMapDevice.MoveId => InstanceMapDevice.MoveLength, InstanceMapDevice.SocketId => InstanceMapDevice.SocketLength, InstanceEntities.AtlasAllocateId => InstanceEntities.AtlasAllocateLength, InstanceEntities.AtlasRefundId => InstanceEntities.AtlasRefundLength,
-        InstanceEntities.AtlasTreeTabId or InstanceEntities.AtlasRefundAllId or InstanceEntities.AtlasTreeWidgetId => InstanceEntities.AtlasTreeTabLength,
-        SwapWeaponsId => 3, RetargetActionId => RetargetActionLength, ChannelUpdateId => 10, ChannelUpdateAltId => 10, ChannelEndId => 2, LockstepMoveStartId => 15, LockstepMoveUpdateId => 10, LockstepMoveStopId => 2, LockstepUseOnObjectId => 11, LockstepSkillStopId => 4,
-        UseInstantSkillAtLocationId => 12, UseInstantSkillId => 8,
-        InstancePause.RequestId => InstancePause.RequestLength, InstanceMicrotransactions.SlotId => InstanceMicrotransactions.SlotLength,
-        InstanceWaypoints.LabyrinthChosenId => InstanceWaypoints.LabyrinthChosenLength,
-        InstanceWaypoints.AscendancyChosenId => InstanceWaypoints.AscendancyChosenLength,
-        InstanceWaypoints.DescendancyChosenId => InstanceWaypoints.DescendancyChosenLength,
-        InstanceMicrotransactions.SkillPickId => InstanceMicrotransactions.SkillPickLength,
-        InstanceMicrotransactions.RequestId => InstanceMicrotransactions.RequestLength,
-        InstanceSkinTransfers.BindId => InstanceSkinTransfers.BindLength,
-        InstanceSkinTransfers.ReclaimId => InstanceSkinTransfers.ReclaimLength,
-        InstanceHideouts.SelectId => InstanceHideouts.SelectLength,
-        InstanceHideoutEditing.MoveId => InstanceHideoutEditing.MoveLength,
-        InstanceBench.CraftId => InstanceBench.CraftLength, InstanceBench.MoveId => InstanceBench.MoveLength, InstanceHarvest.CraftId => InstanceHarvest.CraftLength,
-        InstanceCurrencyExchange.RequestOrdersId => InstanceCurrencyExchange.RequestOrdersLength, InstanceCurrencyExchange.PlaceOrderId => InstanceCurrencyExchange.PlaceOrderLength,
-        InstanceCurrencyExchange.CloseOrderId => InstanceCurrencyExchange.CloseOrderLength, InstanceCurrencyExchange.ClaimId => InstanceCurrencyExchange.ClaimLength,
-        InstanceCurrencyExchange.RequestMarketId => InstanceCurrencyExchange.RequestMarketLength, InstanceCurrencyExchange.RequestPartnersId => InstanceCurrencyExchange.RequestPartnersLength,
-        InstanceCurrencyExchange.RequestFeeId => InstanceCurrencyExchange.RequestFeeLength,
-        // Remaining exact fixed-length C→S instance opcodes from 3.29.3c (Agents/docs/protocol/c2s.json), excluding
-        // plaintext opening 0x000e/0x000f.
-        0x0038 or 0x011a or 0x012e or 0x013c or 0x013e or 0x0159 or 0x0168 or 0x0169 or 0x016a or 0x016c or 0x0171
-            or 0x0186 or 0x018a or 0x018d or 0x019b or 0x020e or 0x021e or 0x0224 or 0x0243 or 0x024c or 0x0257
-            or 0x025d or 0x0260 or 0x0264 or 0x027e or 0x0296 or 0x02a6 or 0x02ac or 0x02ce or 0x02d5 => 2,
-        0x001a or 0x005e or 0x0083 or 0x00ac or 0x00d9 or 0x00da or 0x0156 or 0x0187 or 0x01f7 or 0x01f8
-            or 0x0245 or 0x024f or 0x0297 or 0x0298 or 0x02a3 or 0x02a4 => 3,
-        0x011d or 0x0142 or 0x0143 or 0x016b or 0x01fd or 0x021d or 0x0221 or 0x0222 or 0x0247 or 0x0255 or 0x02b1
-            or 0x02d0 or 0x02d1 => 4,
-        0x0249 or 0x027d => 5,
-        0x005c or 0x005d or 0x0066 or 0x0069 or 0x00a2 or 0x00d0 or 0x01fc or 0x0206 or 0x020b
-            or 0x020f or 0x0217 or 0x0218 or 0x0259 or 0x026b or 0x0275 or 0x027a or 0x0284 or 0x0288 or 0x0289
-            or 0x02a1 or 0x02fd => 6,
-        0x002e or 0x0065 or 0x0068 or 0x0107 or 0x0152 or 0x017c or 0x017f or 0x0180 or 0x0185 or 0x01da
-            or 0x01dc or 0x01e0 or 0x01fb or 0x01fe or 0x0216 or 0x028e or 0x02d6 => 7,
-        0x0062 or 0x00ef or 0x00f0 or 0x00f1 or 0x00f2 or 0x00f8 or 0x00fa or 0x00fb or 0x00fc or 0x00ff or 0x0100
-            or 0x0102 or 0x0104 or 0x0105 or 0x0108 or 0x0109 or 0x010d or 0x01ec => 8,
-        0x00e2 or 0x00f4 or 0x00fd or 0x0106 or 0x010a or 0x010b or 0x010c => 9,
-        0x0061 or 0x00f9 or 0x013a or 0x01a7 or 0x01d8 or 0x01d9 or 0x0265 or 0x029b or 0x02d3 => 10,
-        0x0057 or 0x0060 or 0x0063 or 0x0064 or 0x0177 => 11,
-        0x005f or 0x0075 or 0x00b4 or 0x00f5 or 0x00f7 or 0x00fe or 0x0101 or 0x0110 or 0x02b0 => 12,
-        0x002c => 13,
-        0x0067 or 0x00cf => 14,
-        0x005a or 0x0114 => 16,
-        0x0076 or 0x0078 => 17,
-        0x0079 or 0x0283 or 0x0294 or 0x0299 => 18,
-        0x0089 => 20,
-        0x002b => 21,
-        0x029f => 25,
-        0x0073 or 0x0116 => 26,
-        0x029e => 28,
-        _ => null,
-    };
+    /// <summary>The fixed length of a C→S message (<see cref="ClientPackets"/>), null for one read from the message or not listed.</summary>
+    public static int? KnownClientLength(ushort id) => ClientPackets.Find(id)?.FixedLength;
 
     /// <summary>
     /// C→S 0x190 (12 bytes): use an instant skill at a ground point, without an action sequence.
@@ -421,6 +342,58 @@ public static class InstanceProtocol
         return w.ToArray();
     }
 
+    public const ushort FreezeActionsId = 0x00bb, ActionLockoutId = 0x00bc, PlaySoundEffectId = 0x01c9;
+
+    /// <summary>
+    /// S→C 0x00bb <c>FreezeActions</c> (class <c>0x1435e6868</c>, reader <c>0x1421a9480</c>, dispatcher case 0x31
+    /// <c>0x142153e58..0x142153f1e</c>): 1-byte bitfield (bit 0 = frozen → world +0x110, bit 1 = notify).
+    /// </summary>
+    public static byte[] FreezeActions(bool frozen, bool notify = false) =>
+        new LoginWriter().U16(FreezeActionsId).U8((byte)((frozen ? 1 : 0) | (notify ? 2 : 0))).ToArray();
+
+    /// <summary>
+    /// S→C 0x00bc <c>ActionLockout</c> (class <c>0x1435e7380</c>, reader <c>0x1421a95d0</c>, dispatcher case 0x32
+    /// <c>0x142153f23..0x142153f7f</c>): u8 active; when non-zero, followed by u8 lockout duration in seconds.
+    /// </summary>
+    public static byte[] ActionLockout(bool active, byte durationSeconds = 0)
+    {
+        var w = new LoginWriter().U16(ActionLockoutId).U8(active ? (byte)1 : (byte)0);
+        if (active) w.U8(durationSeconds);
+        return w.ToArray();
+    }
+
+    /// <summary>
+    /// S→C 0x01c9 <c>PlaySoundEffect</c> (class <c>0x1435e6788</c>, reader <c>0x1421afa00</c>, dispatcher case 0x82
+    /// <c>0x142152628..0x1421527e6</c>): u32 BE entityId (0 for 2D / non-positional), u16 BE SoundEffects row,
+    /// u16 BE param (10 bytes total).
+    /// </summary>
+    public static byte[] PlaySoundEffect(uint entityId, ushort soundEffectRow, ushort param = 0) =>
+        new LoginWriter().U16(PlaySoundEffectId).U32(entityId).U16(soundEffectRow).U16(param).ToArray();
+
+    public const ushort ActionResultFlagId = 0x1b0, ActionUpdateId = 0x2c8;
+
+    /// <summary>
+    /// S→C 0x2c8 <c>InstanceClientActionUpdate</c> (world group, class <c>0x1435ccb78</c>, reader <c>0x141fe54d0</c>,
+    /// Actor dispatch <c>0x14219be04</c>): 10-byte world header, u16 BE <paramref name="actionTypeHash"/> (+0x38 →
+    /// action +0x118 <c>ActionTypes.HASH16</c>), u16 BE <paramref name="skillId"/> (+0x3a → skill +0x40), u16 BE
+    /// <paramref name="actionSequence"/> (+0x3c → action +0x11a), u8 <paramref name="detachId"/> (+0x3e → action
+    /// +0x11c), then blob16 class-specific little-endian payload passed to the action's virtual slot +0x300 reader.
+    /// </summary>
+    public static byte[] ActionUpdate(uint entityId, ushort actionTypeHash, ushort skillId, ushort actionSequence,
+        byte[] data, byte detachId = 0, uint orderKey = 0, ushort checkpoint = 0) =>
+        new LoginWriter().U16(ActionUpdateId).U32(entityId).U32(orderKey).U16(checkpoint)
+            .U16(actionTypeHash).U16(skillId).U16(actionSequence).U8(detachId).Blob(data).ToArray();
+
+    /// <summary>
+    /// S→C 0x1b0 (world group, reader 0x141fe4440, writer 0x141fe43f0; Actor handler 0x14219bc1a → 0x141e974d0):
+    /// resolves a queued <see cref="ActionHit"/> package matching the 8-byte key (sequence, actionByte, skillIndex,
+    /// targetObjectId) and, when <paramref name="flag"/> is true, runs ProcessDamagePackageInternal (0x141e97e20).
+    /// </summary>
+    public static byte[] ActionResultFlag(uint objectId, ushort sequence, uint targetObjectId, bool flag,
+        byte actionByte = 0, byte skillIndex = 0, uint orderKey = 0, ushort checkpoint = 0) =>
+        new LoginWriter().U16(ActionResultFlagId).U32(objectId).U32(orderKey).U16(checkpoint)
+            .U16(sequence).U8(actionByte).U8(skillIndex).U32(targetObjectId).U8(flag ? (byte)1 : (byte)0).ToArray();
+
     public const ushort InstantActionId = 0x1ce;
 
     /// <summary>
@@ -432,11 +405,22 @@ public static class InstanceProtocol
     /// animation and consumes a use of the skill: that starts its cooldown on the skill bar (live 2026-10-21).
     /// </summary>
     public static byte[] InstantAction(uint objectId, ushort skillId, int targetX, int targetY, uint? targetObjectId = null,
-        ushort sequence = 0xffff, ushort flags = 0, bool triggered = false)
+        ushort sequence = 0xffff, ushort flags = 0, bool triggered = false) =>
+        InstantAction(objectId, skillId, targetX, targetY, origin: null, targetObjectId, sequence, flags, triggered);
+
+    /// <summary>
+    /// Overload of <see cref="InstantAction(uint, ushort, int, int, uint?, ushort, ushort, bool)"/> that also encodes an
+    /// explicit custom origin (<c>flags |= 0x2000</c>, two compact ints read at <c>0x141fe4a2e..0x141fe4a48</c> before
+    /// <c>targetX/targetY</c>), used by S3 triggered combo children whose clip event carries a local 3D offset.
+    /// </summary>
+    public static byte[] InstantAction(uint objectId, ushort skillId, int targetX, int targetY, (int X, int Y)? origin,
+        uint? targetObjectId = null, ushort sequence = 0xffff, ushort flags = 0, bool triggered = false)
     {
+        ushort wireFlags = (ushort)(flags | (triggered ? 0x80 : 0) | (targetObjectId is null ? 0 : 0x20) | (origin is null ? 0 : 0x2000));
         var w = new LoginWriter().U16(InstantActionId).U32(objectId).U32(0).U16(0)
-            .U16(skillId).U16(sequence).U16((ushort)(flags | (triggered ? 0x80 : 0) | (targetObjectId is null ? 0 : 0x20)));
+            .U16(skillId).U16(sequence).U16(wireFlags);
         if (targetObjectId is { } t) w.U32(t);
+        if (origin is { } o) { CompactInt(w, o.X); CompactInt(w, o.Y); }
         CompactInt(w, targetX); CompactInt(w, targetY);
         return w.ToArray();
     }
@@ -489,6 +473,19 @@ public static class InstanceProtocol
         else w.U32(BitConverter.SingleToUInt32Bits(speed));
         return w.ToArray();
     }
+
+    public const ushort ActionDataId = 0x2c8;
+
+    /// <summary>
+    /// S→C 0x2c8 (world group, read <c>0x141fe54d0</c>; the Actor handler <c>0x14219aa10</c>): data for an action an object
+    /// runs, handed to the action class's vtable slot 96 (+0x300). Object header (12 B), then big-endian u16 action type
+    /// (ActionTypes HASH16, action +0x118), u16 skill id (the skill's +0x40), u16 sequence (+0x11a), u8 sub-id (+0x11c),
+    /// u16 length and the payload as is (its meaning is the class's). The client looks for the action among the actor's
+    /// current one, then its detached ones; all four keys must match.
+    /// </summary>
+    public static byte[] ActionData(uint objectId, ushort actionType, ushort skillId, ushort sequence, byte subId, ReadOnlySpan<byte> payload) =>
+        new LoginWriter().U16(ActionDataId).U32(objectId).U32(0).U16(0)
+            .U16(actionType).U16(skillId).U16(sequence).U8(subId).U16(checked((ushort)payload.Length)).Bytes(payload).ToArray();
 
     /// <summary>The fixed-height marker of 0x1b7 and 0x1ba that means none: the object follows the terrain.</summary>
     public const uint FollowTerrain = 0x7fffffff;
@@ -552,7 +549,16 @@ public static class InstanceProtocol
         new LoginWriter().U16(0x1b9).U32(objectId).U32(0).U16(0)
             .U32(BitConverter.SingleToUInt32Bits(radians)).U8(locked ? (byte)1 : (byte)0).ToArray();
 
+    public const ushort SetTeamId = 0x1be;
+
+    /// <summary>S→C 0x1be (Positioned, read 0x141fe65f0): object header, u16 team (0 = player, 1 = hostile).</summary>
+    public static byte[] SetTeam(uint objectId, ushort team) =>
+        new LoginWriter().U16(SetTeamId).U32(objectId).U32(0).U16(0).U16(team).ToArray();
+
     public const ushort DeathScreenId = 0x55, ResurrectId = 0x54;
+
+    // Mods compiled against 0.6.0-beta bind to this one-argument signature.
+    public static byte[] DeathScreen(byte flags) => DeathScreen(flags, 0);
 
     /// <summary>
     /// S→C 0x55 (instance group, class 0x1435e68a8, read 0x1421a6190, dispatcher case 0x14 → listeners at +0xf78): the
@@ -563,37 +569,179 @@ public static class InstanceProtocol
     /// flag is set); its right button "Resurrect at Checkpoint" with bit2 (without bit0); a third "Spectate" (PvP).
     /// Live 2026-10-17: 0x04 showed only "Resurrect at Checkpoint".
     /// </summary>
-    public static byte[] DeathScreen(byte flags)
+    public static byte[] DeathScreen(byte flags, ushort deaths)
     {
         var w = new LoginWriter().U16(DeathScreenId).U8(flags);
-        if ((flags & 2) == 0) w.U32(0).U16(0);
+        if ((flags & 2) == 0) w.U32(0).U16(deaths);
         return w.ToArray();
     }
 
+    public const ushort GameMessageId = 0x18;
+
+    /// <summary>Highest 1-based <c>BackendErrors.dat</c> id carried unshifted in S→C 0x18 (reader <c>0x1421a3b07</c>:
+    /// values &lt;= 0x2d2 select <c>BackendErrors</c>, values &gt; 0x2d2 subtract 0x2d3 for <c>ClientStrings2</c>,
+    /// and bit 15 (<c>0x8000</c>) selects <c>ClientStrings</c>).</summary>
+    public const ushort BackendErrorMaxId = 0x02d2;
+
+    /// <summary>Text table selected by the encoded id word in S→C 0x18 (<c>0x1421a3ab0</c>).</summary>
+    public enum GameMessageSource : byte { BackendError = 0, ClientString = 1, ClientString2 = 2 }
+
+    /// <summary>Common 1-based <c>BackendErrors.dat</c> ids used with <see cref="GameMessage"/>.</summary>
+    public static class BackendErrorId
+    {
+        public const ushort PlayerSlain = 198;
+        public const ushort FullAtlasPassiveSkillRefund = 236;
+        public const ushort ReceivedAtlasRespecPoint1 = 549;
+        public const ushort ReceivedAtlasRespecPointN = 550;
+        public const ushort ReceivedAtlasPassivePoint1 = 551;
+        public const ushort ReceivedAtlasPassivePointN = 552;
+    }
+
+    /// <summary>
+    /// S→C 0x18 (read <c>0x1421a3ab0</c> -> <c>0x1429a60d0</c>, write <c>0x1421a3980</c> ->
+    /// <c>0x1429a5f50</c>, dispatcher case 3): localized system/error chat message by text table id.
+    /// Wire: <c>u16 BE encodedId</c>, <c>u16 BE npcRow</c> (<c>0xffff</c> = none), <c>u16 LE flags</c> (raw),
+    /// <c>u32 BE holdTimeMs</c>, <c>u32 LE chatColour</c> (raw <c>ChatColours.dat</c> row), <c>u8 numArgCount</c>,
+    /// <c>u8 strArgCount</c>, <c>numArgCount × (u8 slot, CompactInt value)</c>, <c>strArgCount × WStr</c>.
+    /// </summary>
+    public static byte[] GameMessage(
+        GameMessageSource source,
+        ushort id,
+        ushort npcRow = 0xffff,
+        ushort flags = 0,
+        uint holdTimeMs = 0,
+        uint chatColour = 0,
+        IReadOnlyList<(byte Slot, int Value)>? numericArgs = null,
+        IReadOnlyList<string>? stringArgs = null)
+    {
+        ushort encodedId = source switch
+        {
+            GameMessageSource.ClientString => (ushort)(0x8000 | (id & 0x7fff)),
+            GameMessageSource.ClientString2 => checked((ushort)(BackendErrorMaxId + 1 + id)),
+            _ => id,
+        };
+        int numCount = Math.Min(numericArgs?.Count ?? 0, byte.MaxValue);
+        int strCount = Math.Min(stringArgs?.Count ?? 0, byte.MaxValue);
+        var w = new LoginWriter()
+            .U16(GameMessageId)
+            .U16(encodedId)
+            .U16(npcRow)
+            .U8((byte)flags).U8((byte)(flags >> 8))
+            .U32(holdTimeMs)
+            .RawU32(chatColour)
+            .U8((byte)numCount)
+            .U8((byte)strCount);
+        for (int i = 0; i < numCount; i++)
+        {
+            var (slot, value) = numericArgs![i];
+            w.U8(slot);
+            CompactInt(w, value);
+        }
+        for (int i = 0; i < strCount; i++) w.WStr(stringArgs![i]);
+        return w.ToArray();
+    }
+
+    /// <summary>
+    /// S→C 0x18 death announcement (<see cref="BackendErrorId.PlayerSlain"/> = 198, <c>"{0} has been slain."</c>).
+    /// Measured on official 3.29.3 captures.
+    /// </summary>
+    public static byte[] DeathMessage(string characterName) =>
+        GameMessage(GameMessageSource.BackendError, BackendErrorId.PlayerSlain, stringArgs: [characterName]);
+
+    public const ushort AwardDisplayId = 0x01d5, CraftAwardId = 0x01d6, ClientStringNoticeId = 0x02cc;
+
+    /// <summary>0-based <c>AwardDisplay.dat</c> rows for <see cref="AwardDisplay"/> (S→C 0x01d5).</summary>
+    public static class AwardDisplayRow
+    {
+        public const byte LegionMapDeviceAward = 0;
+        public const byte AtlasMissionKirac = 1;
+        public const byte FavouredMapSlotUnlocked = 6;
+        public const byte HarvestCraftingBenchUnlocked = 7;
+        public const byte HeistStashUnlocked = 9;
+        public const byte AtlasPassiveAllocationSetUnlock1 = 37;
+        public const byte AtlasPassiveAllocationSetUnlock2 = 38;
+        public const byte SixthMapDeviceSlotUnlocked = 40;
+    }
+
+    /// <summary>S→C 0x01d5 (3 bytes, read 0x140e27980, dispatcher case 0x86 at 0x142157206):
+    /// displays an <c>AwardDisplay.dat</c> toast (0-based <paramref name="awardRow"/>).</summary>
+    public static byte[] AwardDisplay(byte awardRow) => [0x01, 0xd5, awardRow];
+
+    /// <summary>S→C 0x01d6 (6 bytes, read 0x140911270, dispatcher case 0x87 at 0x142157278):
+    /// displays a Craft Received toast resolving <c>Mods.HASH32</c> (<paramref name="modHash32"/>) via
+    /// <c>CraftingBenchOptions.Name</c> with <c>AwardDisplay</c> row 12 (<c>AtlasMissionGeneric</c>).</summary>
+    public static byte[] CraftAward(uint modHash32) => new LoginWriter().U16(CraftAwardId).U32(modHash32).ToArray();
+
+    /// <summary>S→C 0x02cc (4 bytes, write 0x1421b74f0 / read 0x1421b7550, dispatcher case 0xea):
+    /// displays a <c>ClientStrings</c> notice (<c>u16 LE clientStringId</c>, raw unswapped).</summary>
+    public static byte[] ClientStringNotice(ushort clientStringId) =>
+        [0x02, 0xcc, (byte)clientStringId, (byte)(clientStringId >> 8)];
+
+    public const ushort AliveStateId = 0x1f1;
+
+    /// <summary>
+    /// S→C 0x1f1 (world group): object header, u8, u8; the second u8 is 1 when the object is dead and 0 when it
+    /// lives. The official death sends it with the dead flag set, the checkpoint resurrect with it clear.
+    /// </summary>
+    public static byte[] AliveState(uint objectId, uint chain, bool dead) =>
+        new LoginWriter().U16(AliveStateId).U32(objectId).U32(chain).U16(0).U8(1).U8((byte)(dead ? 1 : 0)).ToArray();
+
     /// <summary>C→S 0x153 (id only): Esc → "Exit to Character Selection" (0x140cf1a20) and the hardcore death screen's
     /// Exit (0x140291180); the client skips it while its instance connection is already down (state +0xc3a0 = 1). The
-    /// server answers by closing the instance connection. Disconnected in game (instance at app+0x348), the client's
-    /// frame update 0x140d551f0 empties the state stack and pushes the login state (id 7, 0x140d0c8f0) without deleting
-    /// the login object; that state's enter (0x140d0d1c0) sees the login connection still logged in (login+0xde8 = 3)
-    /// and pushes character select (id 9, 0x140d12170), which asks for the list again with login 0x18.</summary>
+    /// server answers with S→C 0x26 (code 0x2d2, empty message) and closes the instance connection while keeping the
+    /// login connection open. Disconnected in game (instance at app+0x348), the client's frame update 0x140d551f0 empties
+    /// the state stack and pushes the login state (id 7, 0x140d0c8f0) without deleting the login object; that state's
+    /// enter (0x140d0d1c0) sees the login connection still logged in (login+0xde8 = 3) and pushes character select
+    /// (id 9, 0x140d12170), which asks for the list again with login 0x18.</summary>
     public const ushort ExitToCharacterSelectId = 0x153;
-
-    /// <summary>C→S 0x54 (class 0x1435ca9d8, write 0x141f99ba0), sent by the death screen's buttons (0x140291180):
-    /// u8 flags, bit0 set by the "Resurrect in Town" button, clear for the checkpoint one.</summary>
-    public static bool ReadResurrectInTown(ReadOnlySpan<byte> m) => (m[2] & 1) != 0;
+    /// <summary>WorldAreas row 1 (CharacterSelect, "Character Select"): sent via S→C 0x02b4 before clean disconnect
+    /// on C→S 0x0153 so the client displays "Entering Character Select" and replies with C→S 0x02cd.</summary>
+    public const ushort CharacterSelectAreaHash = 0x4884;
 
     /// <summary>C→S 0x020a (3 bytes, vtable 0x14346cd00, writer 0x140e27920): a tutorial step or Help Panel article
     /// completed or dismissed; payload byte is the Tutorial.dat row index (0..18 tutorials, 17 = AllTutorials,
     /// 23..76 Help Panel articles, 77 = HidePopups).</summary>
     public const ushort TutorialCompleteId = 0x020a;
     public const int TutorialCompleteLength = 3;
+    public const byte TutorialSkipAll = 0x11;
     public static byte ReadTutorialComplete(ReadOnlySpan<byte> m) => m[2];
+
+    /// <summary>C→S 0x1a (u16 id, u8 reason = 0; 3 bytes): Esc → "Exit to Log In Screen" (0x142168fe0(instance, 0)) and
+    /// "Exit Path of Exile" (0x140cf1ab0), sent right after C→S 0x2cd before the client shuts down the instance socket.
+    /// The server tells Auth to close the account's login connection so the login state lands on the log in screen
+    /// instead of pushing character selection.</summary>
+    public const ushort ExitToLoginId = 0x1a;
+
+    /// <summary>S→C 0x26 (u16 code, wstr message; handler 0x1421505f0): clean instance disconnect. Code 0x2d2 with an
+    /// empty message is handled specially by 0x140d52ce0 to produce an empty reason string (no "Abnormal disconnect" log
+    /// or popup).</summary>
+    public const ushort DisconnectId = 0x26;
+    public const ushort DisconnectCleanCode = 0x2d2;
+
+    public static byte[] Disconnect(ushort code = DisconnectCleanCode, string message = "") =>
+        new LoginWriter().U16(DisconnectId).U16(code).WStr(message).ToArray();
+
+    /// <summary>C→S 0x54 (class 0x1435ca9d8, write 0x141f99ba0), sent by the death screen's buttons (0x140291180):
+    /// u8 flags, bit0 set by the "Resurrect in Town" button, clear for the checkpoint one.</summary>
+    public static bool ReadResurrectInTown(ReadOnlySpan<byte> m) => (m[2] & 1) != 0;
 
     /// <summary>Relocate and stop a glide. Unlike MoveTo, height is Positioned's signed fixed-height marker and
     /// worldZ is its float z, copied directly by the client. Marker 0x7fffffff (<see cref="FollowTerrain"/>, the default)
     /// selects terrain and ignores worldZ; any other marker pins the object at that world z. The default was once 0,
     /// which pinned every teleported player at z = 0: under the ground wherever the ground is raised (/tp, arena gates,
     /// Resurrect at Checkpoint).</summary>
+    public const ushort FadeMoveId = 0xcb;
+
+    /// <summary>S→C 0xcb (class 0x1435e7860, dispatcher case 0x3d, read 0x1421ab370; no object header): u32 object id,
+    /// i32 x, i32 y, f32 seconds, u32, f32, f32 (all big-endian), u8 flags (bit0 fade, bit1, bit2 → one u8 more). The case
+    /// calls the world's slot +0x350 (0x141659e10), which hands the object, the seconds and the cell to 0x14218ba10 and,
+    /// when the object is the local player and bit0 is set, darkens the screen over 0.8 × seconds (the UI fade
+    /// 0x1410c3720 that ClientGameWorld::FadeToBlack uses too). Both floats above 0 schedule another step (not traced),
+    /// so they stay 0. The u32 is not traced either.</summary>
+    public static byte[] FadeMove(uint objectId, int x, int y, float seconds, bool fade = true) =>
+        new LoginWriter().U16(FadeMoveId).U32(objectId).U32((uint)x).U32((uint)y).U32(BitConverter.SingleToUInt32Bits(seconds))
+            .U32(0).U32(0).U32(0).U8((byte)(fade ? 1 : 0)).ToArray();
+
     public static byte[] Teleport(uint objectId, int x, int y, uint height = FollowTerrain, float worldZ = 0) =>
         new LoginWriter().U16(TeleportId).U32(objectId).U32(0).U16(0).U32((uint)x).U32((uint)y)
             .U32(height).U32(BitConverter.SingleToUInt32Bits(worldZ)).ToArray();
@@ -640,10 +788,10 @@ public static class InstanceProtocol
     }
 
     /// <summary>
-    /// Splits decrypted C→S bytes into messages of known length (fixed or variable). Stops at the first unknown id or
-    /// malformed variable-length field (there is no length prefix, so the rest cannot be framed) and returns it as
-    /// <paramref name="unknown"/>; a known message cut off at the end is returned as <paramref name="partial"/> to
-    /// prepend to the next chunk. Never throws on malformed wire fields.
+    /// Splits decrypted C→S bytes into the messages <see cref="ClientPackets"/> and <see cref="TryClientMessageLength"/> frame (fixed or variable length).
+    /// Stops at the first unknown id or malformed variable-length field (there is no length prefix, so the rest cannot be framed)
+    /// and returns it as <paramref name="unknown"/>; a known message cut off at the end is returned as <paramref name="partial"/>
+    /// to prepend to the next chunk. Never throws on malformed wire fields.
     /// </summary>
     public static List<(ushort Id, byte[] Bytes)> SplitClientMessages(ReadOnlySpan<byte> data, out byte[] partial, out byte[] unknown)
     {
@@ -663,6 +811,17 @@ public static class InstanceProtocol
         return result;
     }
 
+    /// <summary>Custom mod message envelope (non-retail extension): u16 BE 0xF7E0, u32 BE payload length
+    /// (≤ <see cref="ModEnvelopeMaxPayload"/>), followed by <c>payloadLen</c> bytes. Framed cleanly so subsequent
+    /// retail messages in the same TCP read continue decoding and split envelopes reassemble across reads.</summary>
+    public const ushort ModEnvelopeId = 0xF7E0;
+
+    /// <summary>Maximum payload length accepted in a <see cref="ModEnvelopeId"/> frame (64 KiB).</summary>
+    public const int ModEnvelopeMaxPayload = 64 * 1024;
+
+    /// <summary>Upper bound on unframed trailing bytes retained across TCP reads per connection.</summary>
+    public const int MaxClientCarryBytes = ModEnvelopeMaxPayload + 64;
+
     static WireMeasure TryClientMessageLength(ushort id, ReadOnlySpan<byte> data, out int length)
     {
         switch (id)
@@ -674,6 +833,8 @@ public static class InstanceProtocol
             case InstanceNpcs.CtrlBuyId: return FromNullableLength(InstanceNpcs.CtrlBuyLength(data), out length);
             case InstanceStash.ReorderTabsId: return FromNullableLength(InstanceStash.ReorderTabsLength(data), out length);
             case InstanceStash.RenameTabId: return InstanceStash.MeasureRenameTabLength(data, out length);
+            case InstanceItems.SetItemNoteId: return InstanceItems.MeasureSetItemNoteLength(data, out length);
+            case InstanceItems.ListWithPriceId: return InstanceItems.MeasureListWithPriceLength(data, out length);
             case InstanceStash.MoveToAffinityTabId: return FromNullableLength(InstanceStash.MoveToAffinityTabLength(data), out length);
             case InstanceStash.SetAffinitiesId: return FromNullableLength(InstanceStash.SetAffinitiesLength(data), out length);
             case InstanceWaypoints.VisitHideoutId or InstanceWaypoints.VisitMenagerieId:
@@ -681,20 +842,26 @@ public static class InstanceProtocol
             case InstanceSocial.FriendAddId: return InstanceSocial.MeasureFriendAddLength(data, out length);
             // 2 + WStr (writer 0x141f98140).
             case InstanceSocial.PartyInviteId or InstanceSocial.PartyKickId or InstanceSocial.PartyTravelId
-                or 0x0097 or 0x00ca or 0x0140 or 0x0141 or 0x0145 or 0x014d or 0x014e or 0x014f or 0x0155:
+                or 0x0097 or InstanceSocial.SocialStatusId
+                or InstanceGuilds.CreateId or InstanceGuilds.InviteId or InstanceGuilds.RemoveMemberId
+                or InstanceGuilds.SetStatusId or InstanceGuilds.RenameId or InstanceGuilds.SetTagId
+                or InstanceSocial.DuelChallengeId:
                 return MeasureWStrMessage(data, prefixBytes: 2, suffixBytes: 0, out length);
             // 2 + WStr + u8 (writer 0x141f9baf0).
-            case 0x0098 or 0x0144 or 0x0179:
+            case InstanceSocial.PublicPartyId or InstanceGuilds.SetMemberRankId or InstanceSocial.HideoutInviteId:
                 return MeasureWStrMessage(data, prefixBytes: 2, suffixBytes: 1, out length);
             // 2 + u8 + WStr (Atlas tree rename, writer 0x141fa5e60).
-            case 0x02a7:
+            case InstanceEntities.AtlasTreeRenameId:
                 return MeasureWStrMessage(data, prefixBytes: 3, suffixBytes: 0, out length);
             // 2 + WStr + WStr (writer 0x141f9b950; 0x0280 sent on area entry by 0x140d59480).
             case 0x0081 or 0x0280:
                 return MeasureTwoWStrMessage(data, suffixBytes: 0, out length);
             // 2 + WStr + WStr + u32 + u8 (shop buy, writer 0x141fa1160).
-            case 0x012c:
+            case InstanceShop.BuyId:
                 return MeasureTwoWStrMessage(data, suffixBytes: 5, out length);
+            // u16 id + 4 narrow UTF-8 strings (each u16 BE len + bytes; shop delivery quote/order, writer 0x141fa1600).
+            case InstanceShop.ShippingQuoteRequestId or InstanceShop.PlaceOrderId:
+                return MeasureFourNarrowStrMessage(data, out length);
             // u16 id, u8 flags, optional u32 when bit 0 is clear (writer 0x141fa1b30, main frame loop 0x140d551f0).
             case 0x0158:
                 return Measure0158(data, out length);
@@ -705,20 +872,82 @@ public static class InstanceProtocol
             case 0x0281:
                 return MeasureTwoBlob16(data, out length);
             // u16 id, u32 BE, u16 BE n, n * u32 BE (salvage box open, writer 0x141fa3bf0 → 0x141faa4a0).
-            case 0x026e:
+            case InstanceShop.OpenSalvageBoxId:
                 return MeasureSalvageBox(data, out length);
+            // u16 id, u8 count, count * u8 (Heist sign contract, writer 0x141fa3d30 → 0x141fab790).
+            case 0x0279:
+                return MeasureU8ListMessage(data, prefixBytes: 2, out length);
+            // u16 id, u8 wing, u8 count, count * u8 (Heist blueprint crew, writer 0x141fa3fc0 → 0x141fab790).
+            case 0x027f:
+                return MeasureU8ListMessage(data, prefixBytes: 3, out length);
             // u16 id, u8, u8 n1, n1 bytes, u8 n2, n2 bytes, u8, u8 (recombine, writer 0x141fa49e0).
             case 0x028f:
                 return MeasureRecombine(data, out length);
+            // u16 id, u32 BE netId, u8 count, count * (u8 + u32 BE + u32 BE) (Necropolis Lantern enter, writer 0x141fa5c10).
+            case 0x02a5:
+                return MeasureNecropolisLantern(data, out length);
             // u16 id, u8 ruleset, CompactUInt(len), len bytes (ruleset message, writer 0x141fa7c10 / reader 0x141fa7ca0).
             case InstanceRulesets.ActionId:
                 return InstanceRulesets.MeasureActionLength(data, out length);
+            // u16 id, u16 hideoutHash, u16 musicHash, u8 environment, u16 count, count * 11B (writer 0x141fa3630 → 0x141fab3f0).
+            case InstanceHideoutEditing.LayoutId:
+                return InstanceHideoutEditing.MeasureLayoutLength(data, out length);
+            // Custom mod envelope (non-retail): u16 BE 0xF7E0, u32 BE payloadLen (<= ModEnvelopeMaxPayload), payload bytes.
+            case ModEnvelopeId:
+                return MeasureModEnvelope(data, out length);
+            // The Trade Market panel's requests: u16 id, u8, u32 BE request number (writer 0x14085f290), then
+            // 0x01e2 CompactUInt(len), len bytes (0x14085f360); 0x01e4 CompactUInt(len), len bytes, u16 BE len, len bytes
+            // (0x1408c0f40); 0x01e6 u16 BE len, len bytes (0x1408c1070); 0x01e8 / 0x01ea u16 BE len, len bytes, u8 (0x1408c1230).
+            case 0x01e2 or 0x01e4 or 0x01e6 or 0x01e8 or 0x01ea:
+                return MeasureTradeMarket(id, data, out length);
             default:
                 if (KnownClientLength(id) is int fixedLen) { length = fixedLen; return WireMeasure.Ok; }
                 length = 0;
                 return WireMeasure.Invalid;
         }
     }
+
+    /// <summary>Largest CompactUInt part of a Trade Market request (0x01e2 / 0x01e4) that is framed; a larger one is
+    /// malformed. The search carries an LZ4-packed search JSON of a few hundred bytes.</summary>
+    const uint TradeMarketMaxPayload = 0x200000;
+
+    /// <summary>Measures a C→S Trade Market request (0x01e2, 0x01e4, 0x01e6, 0x01e8, 0x01ea): the 7-byte header, then the
+    /// parts the request's writer adds (see <see cref="TryClientMessageLength"/>).</summary>
+    static WireMeasure MeasureTradeMarket(ushort id, ReadOnlySpan<byte> data, out int length)
+    {
+        length = 0;
+        int pos = 7;
+        if (data.Length < pos) return WireMeasure.Incomplete;
+        if (id is 0x01e2 or 0x01e4)
+        {
+            if (data.Length < pos + 1) return WireMeasure.Incomplete;
+            int lengthBytes = CompactUIntLength(data[pos]);
+            if (data.Length < pos + lengthBytes) return WireMeasure.Incomplete;
+            uint n = ReadCompactUInt(data[pos..]);
+            if (n > TradeMarketMaxPayload) return WireMeasure.Invalid;
+            pos += lengthBytes + (int)n;
+        }
+        if (id != 0x01e2)
+        {
+            if (data.Length < pos + 2) return WireMeasure.Incomplete;
+            pos += 2 + BinaryPrimitives.ReadUInt16BigEndian(data[pos..]);
+            if (id is 0x01e8 or 0x01ea) pos += 1;
+        }
+        if (data.Length < pos) return WireMeasure.Incomplete;
+        length = pos;
+        return WireMeasure.Ok;
+    }
+
+    static int CompactUIntLength(byte first) => first < 0x80 ? 1 : first < 0xc0 ? 2 : first < 0xe0 ? 3 : first < 0xf0 ? 4 : 5;
+
+    static uint ReadCompactUInt(ReadOnlySpan<byte> b) => CompactUIntLength(b[0]) switch
+    {
+        1 => b[0],
+        2 => (uint)((b[0] & 0x3f) << 8 | b[1]),
+        3 => (uint)((b[0] & 0x1f) << 16 | b[1] << 8 | b[2]),
+        4 => (uint)((b[0] & 0x0f) << 24 | b[1] << 16 | b[2] << 8 | b[3]),
+        _ => (uint)(b[1] << 24 | b[2] << 16 | b[3] << 8 | b[4]),
+    };
 
     static WireMeasure FromNullableLength(int? len, out int length)
     {
@@ -808,6 +1037,99 @@ public static class InstanceProtocol
         return WireMeasure.Ok;
     }
 
+    static WireMeasure MeasureFourNarrowStrMessage(ReadOnlySpan<byte> data, out int length)
+    {
+        length = 0;
+        int pos = 2;
+        for (int i = 0; i < 4; i++)
+        {
+            if (data.Length - pos < 2) return WireMeasure.Incomplete;
+            int strLen = BinaryPrimitives.ReadUInt16BigEndian(data[pos..]);
+            pos += 2 + strLen;
+            if (pos > data.Length) return WireMeasure.Incomplete;
+        }
+        length = pos;
+        return WireMeasure.Ok;
+    }
+
+    static WireMeasure MeasureU8ListMessage(ReadOnlySpan<byte> data, int prefixBytes, out int length)
+    {
+        length = 0;
+        if (data.Length <= prefixBytes) return WireMeasure.Incomplete;
+        int total = prefixBytes + 1 + data[prefixBytes];
+        if (data.Length < total) return WireMeasure.Incomplete;
+        length = total;
+        return WireMeasure.Ok;
+    }
+
+    static WireMeasure MeasureNecropolisLantern(ReadOnlySpan<byte> data, out int length)
+    {
+        length = 0;
+        if (data.Length < 7) return WireMeasure.Incomplete;
+        int total = 7 + data[6] * 9;
+        if (data.Length < total) return WireMeasure.Incomplete;
+        length = total;
+        return WireMeasure.Ok;
+    }
+
+    static WireMeasure MeasureModEnvelope(ReadOnlySpan<byte> data, out int length)
+    {
+        length = 0;
+        if (data.Length < 6) return WireMeasure.Incomplete;
+        uint payloadLen = BinaryPrimitives.ReadUInt32BigEndian(data[2..]);
+        if (payloadLen > ModEnvelopeMaxPayload) return WireMeasure.Invalid;
+        int total = 6 + (int)payloadLen;
+        if (data.Length < total) return WireMeasure.Incomplete;
+        length = total;
+        return WireMeasure.Ok;
+    }
+
+    /// <summary>First 8 bytes of the 16-byte SipHash-2-4 key for C→S 0x0E (<c>0x142fc9c38</c> in 3.29.3c, loaded by
+    /// <c>0x14214ee50</c> and concatenated with login 0x14 / instance 0x27 <c>Data8</c>).</summary>
+    public static ReadOnlySpan<byte> OpeningDigestKeyPrefix => [0x8d, 0x75, 0x09, 0xa3, 0xfe, 0xa5, 0x17, 0x81];
+
+    /// <summary>Computes the 12-byte C→S 0x0E <see cref="InstanceOpening.Digest"/>: 8-byte little-endian SipHash-2-4
+    /// over <paramref name="unixTime"/> (LE) with key <see cref="OpeningDigestKeyPrefix"/> ‖ <paramref name="data8"/>,
+    /// followed by <paramref name="unixTime"/> in big-endian (<c>0x14214ee50</c> / <c>0x141f97550</c>).</summary>
+    public static byte[] ComputeOpeningDigest(ReadOnlySpan<byte> data8, uint unixTime)
+    {
+        if (data8.Length != 8) throw new ArgumentException("Opening Data8 must be 8 bytes.", nameof(data8));
+        Span<byte> key = stackalloc byte[16];
+        OpeningDigestKeyPrefix.CopyTo(key);
+        data8.CopyTo(key[8..]);
+        Span<byte> timeLe = stackalloc byte[4];
+        BinaryPrimitives.WriteUInt32LittleEndian(timeLe, unixTime);
+        var digest = new byte[12];
+        SipHash24.ComputeBytes(key, timeLe, digest);
+        BinaryPrimitives.WriteUInt32BigEndian(digest.AsSpan(8, 4), unixTime);
+        return digest;
+    }
+
+    /// <summary>Verifies a client's C→S 0x0E <see cref="InstanceOpening.Digest"/> against <paramref name="data8"/> in
+    /// constant time. When <paramref name="nowUnixSeconds"/> is given, also checks that the embedded 32-bit Unix
+    /// timestamp is within <paramref name="maxSkewSeconds"/> (handling uint32 wrap safely).</summary>
+    public static bool VerifyOpeningDigest(InstanceOpening opening, ReadOnlySpan<byte> data8, long? nowUnixSeconds = null,
+        long maxSkewSeconds = 300)
+    {
+        if (opening is null || opening.Digest.Length != 12 || data8.Length != 8) return false;
+        uint clientTime = BinaryPrimitives.ReadUInt32BigEndian(opening.Digest.AsSpan(8, 4));
+        Span<byte> key = stackalloc byte[16];
+        OpeningDigestKeyPrefix.CopyTo(key);
+        data8.CopyTo(key[8..]);
+        Span<byte> timeLe = stackalloc byte[4];
+        BinaryPrimitives.WriteUInt32LittleEndian(timeLe, clientTime);
+        Span<byte> expected = stackalloc byte[8];
+        SipHash24.ComputeBytes(key, timeLe, expected);
+        if (!CryptographicOperations.FixedTimeEquals(expected, opening.Digest.AsSpan(0, 8))) return false;
+        if (nowUnixSeconds is long now)
+        {
+            if (maxSkewSeconds < 0) return false;
+            long diff = unchecked((int)(clientTime - (uint)now));
+            if (Math.Abs(diff) > maxSkewSeconds) return false;
+        }
+        return true;
+    }
+
     /// <summary>Parses the client's plaintext opening, or null if fewer than <see cref="OpeningLength"/> bytes arrived.</summary>
     public static InstanceOpening? TryReadOpening(ReadOnlySpan<byte> buf)
     {
@@ -825,37 +1147,78 @@ public static class InstanceProtocol
 /// "Client-Safe Instance ID = {InstanceId}" and "Generating level {Level} area "{id}" with seed {Seed}", then queues area
 /// generation. AreaHash is WorldAreas.HASH16 (unknown: "Instance sent world area that does not exist"). Level 0 means
 /// the area's own level. LeagueStats enables flag 0x21.6 and the first compact pair list (+0x100), copied to world
-/// stats at +0x120 by 0x142189aa0. Other optional parts remain off. Defaults follow the constructor (0x1421a42b0).
+/// stats at +0x120 by 0x142189aa0. ReturnAreaHash enables flag 0x21.3 (+0x08) and writes u16 BE WorldAreas.HASH16
+/// immediately after B28 (AreaState +0xc0 via 0x142149620). GuildHideout sets flag 0x22.7 (bit 15, 0x80; no extra wire
+/// bytes, AreaState +0xda via 0x142149670): the hideout is the guild's (0x1421719c0). There the Decorations panel and the
+/// editor read the guild's owned list (0x1f4 flags 3, session +0xd630; 0x1408dc0c0, 0x140204fc6) instead of the
+/// account's (flags 1, +0xd618), so a personal hideout leaves it clear; 0x21's own-hideout bit marks that one.
+/// Defaults follow the constructor (0x1421a42b0).
 /// B28 is the league category (world +0xd0, <see cref="GameServer.Core.World.LeagueCategory"/>), 60 for none.
 /// </summary>
 public sealed record AreaInstance(uint InstanceId, ushort AreaHash, uint Seed, byte Level, string Text = "",
     byte B1e = 3, byte B20 = 0, byte B1f = 2, byte B24 = 0x23, byte B1d = 0, byte B28 = 0x3c,
     IReadOnlyDictionary<uint, int>? LeagueStats = null, byte[]? TerrainData = null,
-    IReadOnlyList<byte>? AchievementSets = null)
+    IReadOnlyList<byte>? AchievementSets = null, bool GuildHideout = false, ushort? ReturnAreaHash = null,
+    IReadOnlyDictionary<uint, int>? DisplayStats = null, IReadOnlyList<byte>? Rulesets = null,
+    IReadOnlyList<byte>? PreloadGroups = null)
 {
+    /// <summary>B20 of a hideout that is not the player's own. The dispatcher (case 6, 0x1421510e4) copies B20 to session
+    /// +0xcf38; the HUD (0x140dba5d0) shows "Leave Hideout" (ClientStrings2 HUDLeaveUnownedHideoutButtonLabel,
+    /// return_from_unowned_hideout_button) when the area is a hideout (WorldAreas +0x14e) and that byte is 11. Its click
+    /// (0x140deb730) sends chat command 45, /hideout.</summary>
+    public const byte UnownedHideoutKind = 11;
+
     public byte[] Encode()
     {
-        bool hasStats = LeagueStats is { Count: > 0 };
+        bool hasStats = LeagueStats is { Count: > 0 } || DisplayStats is { Count: > 0 };
+        bool hasReturnArea = ReturnAreaHash is > 0;
+        bool hasRulesets = Rulesets is { Count: > 0 };
         var writer = new LoginWriter()
             .U16(InstanceProtocol.AreaInstanceId).U32(InstanceId).U16(AreaHash).WStr(Text).U32(Seed)
-            .U8(B1e).U8(B20).U8(B1f).U8(B24).Bytes([(byte)(hasStats ? 0x40 : 0), (byte)(TerrainData is null ? 0 : 4), 0]).U8(Level).U8(B1d).U8(B28)
-            .U16(0)  // vec16<u32> +0x68
-            .U16(0); // vec16<u8> +0x80
+            .U8(B1e).U8(B20).U8(B1f).U8(B24)
+            .Bytes([
+                (byte)((hasStats ? 0x40 : 0) | (hasReturnArea ? 0x08 : 0)),
+                (byte)((hasRulesets ? 1 : 0) | (TerrainData is null ? 0 : 4) | (GuildHideout ? 0x80 : 0)),
+                0,
+            ])
+            .U8(Level).U8(B1d).U8(B28);
+        if (hasReturnArea) writer.U16(ReturnAreaHash!.Value);
+        writer.U16(0); // vec16<u32> +0x68
+        if (PreloadGroups is { Count: > ushort.MaxValue }) throw new ArgumentOutOfRangeException(nameof(PreloadGroups));
+        writer.U16((ushort)(PreloadGroups?.Count ?? 0));
+        foreach (byte row in PreloadGroups ?? [])
+        {
+            if (row == byte.MaxValue) throw new ArgumentOutOfRangeException(nameof(PreloadGroups));
+            writer.U8((byte)(row + 1));
+        }
         // +0x50 becomes instance +0xc418. The shared achievements/league-upgrades TabControl
         // stays hidden when this list is empty, even when the Delve child tab exists.
         if (AchievementSets is { Count: > byte.MaxValue }) throw new ArgumentOutOfRangeException(nameof(AchievementSets));
         writer.U8((byte)(AchievementSets?.Count ?? 0));
         foreach (byte set in AchievementSets ?? []) writer.U8(set);
         writer.U16(0); // vec16<u16> +0xe0
+        if (hasRulesets)
+        {
+            if (Rulesets!.Count > byte.MaxValue) throw new ArgumentOutOfRangeException(nameof(Rulesets));
+            writer.U8((byte)Rulesets.Count);
+            foreach (byte row in Rulesets) writer.U8(row);
+        }
         if (hasStats)
         {
-            InstanceProtocol.CompactUInt(writer, (uint)LeagueStats!.Count);
-            foreach (var (key, value) in LeagueStats.OrderBy(p => p.Key))
+            var first = LeagueStats ?? new Dictionary<uint, int>();
+            InstanceProtocol.CompactUInt(writer, (uint)first.Count);
+            foreach (var (key, value) in first.OrderBy(p => p.Key))
             {
                 InstanceProtocol.CompactUInt(writer, key);
                 InstanceProtocol.CompactInt(writer, value);
             }
-            InstanceProtocol.CompactUInt(writer, 0); // second compact pair list (+0x120)
+            var second = DisplayStats ?? new Dictionary<uint, int>();
+            InstanceProtocol.CompactUInt(writer, (uint)second.Count);
+            foreach (var (key, value) in second.OrderBy(p => p.Key))
+            {
+                InstanceProtocol.CompactUInt(writer, key);
+                InstanceProtocol.CompactInt(writer, value);
+            }
             writer.U8(0); // third list (+0x138), u8 count, no entries
         }
         if (TerrainData is { } terrain)
@@ -868,9 +1231,11 @@ public sealed record AreaInstance(uint InstanceId, ushort AreaHash, uint Seed, b
 }
 
 /// <summary>
-/// C→S 0x0F + 0x0E. Ticket is login 0x14's u32 at +0x38. Digest: 12 bytes the client computes over a constant 8 bytes,
-/// 0x14's Data8 and the u32 _time64 (0x141fe7d90 family, algorithm not identified yet). Address is 0x14's u32 at +0x34.
-/// U32_128 is always 0, Realm is 0x40 (international) and Flag is global 0x1445998ce.
+/// C→S 0x0F + 0x0E (<c>0x14214ee50</c>, writer <c>0x141f97550</c>). Ticket is login 0x14's u32 at +0x38. Digest is
+/// 12 bytes: 8-byte little-endian SipHash-2-4 (<c>0x141fe7d90</c>) over the low 32 bits of <c>_time64(NULL)</c> (LE)
+/// keyed by the 8-byte constant at <c>0x142fc9c38</c> (3.29.3c, <see cref="InstanceProtocol.OpeningDigestKeyPrefix"/>)
+/// concatenated with 0x14/0x27 <c>Data8</c>, followed by that 32-bit Unix timestamp in big-endian. Address is 0x14's
+/// u32 at +0x34. U32_128 is always 0, Realm is 0x40 (international) and Flag is global 0x1445998ce.
 /// </summary>
 public sealed record InstanceOpening(uint Ticket, byte[] Digest, uint Address, uint U32_128, byte Realm, byte Flag);
 
@@ -905,6 +1270,19 @@ public sealed class InstanceKeyring(byte[] secret)
         Span<byte> t = stackalloc byte[4];
         System.Buffers.Binary.BinaryPrimitives.WriteUInt32BigEndian(t, ticket);
         return HMACSHA512.HashData(secret, t);
+    }
+
+    /// <summary>Derives the 8-byte ticket-bound <c>Data8</c> nonce sent in login S→C 0x14 and instance S→C 0x27,
+    /// distinct from <see cref="Key"/> via the <c>"D8"</c> domain separator (<c>[ticket BE, 0x44, 0x38]</c>).</summary>
+    public byte[] Data8(uint ticket)
+    {
+        Span<byte> input = stackalloc byte[6];
+        BinaryPrimitives.WriteUInt32BigEndian(input, ticket);
+        input[4] = 0x44;
+        input[5] = 0x38;
+        Span<byte> mac = stackalloc byte[64];
+        HMACSHA512.HashData(secret, input, mac);
+        return mac[..8].ToArray();
     }
 
     /// <summary>The server's Salsa20 pair for a ticket (mirror of the client's isClient=1 setup).</summary>

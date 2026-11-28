@@ -9,64 +9,79 @@ using GameServer.Core;
 /// </summary>
 public sealed class MapMods
 {
-    public static readonly MapMods None = new(new Dictionary<string, int>());
+    public static readonly MapMods None = new(new Dictionary<uint, int>());
 
-    public MapMods(IReadOnlyDictionary<string, int> stats, int quality = 0)
+    public MapMods(IReadOnlyDictionary<uint, int> stats, int quality = 0)
     {
         Stats = stats;
         Quality = Math.Clamp(quality, 0, 100);
     }
 
-    public IReadOnlyDictionary<string, int> Stats { get; }
+    public IReadOnlyDictionary<uint, int> Stats { get; }
     public int Quality { get; }
 
     /// <summary>What the area stats are composed from (InstanceEvents.AreaStats): each explicit (prefix / suffix) mod's
     /// stats on its own (they are scaled one by one, truncated, before summing), the implicit, enchant and quality stats,
     /// the fragments' MapFragmentMods stats; how many explicit mods, fragments and scarabs, the scarabs by kind
     /// ("divination", "harvest", …), the map's rarity and corruption. <see cref="Stats"/> is their flat sum.</summary>
-    public IReadOnlyList<IReadOnlyDictionary<string, int>> ExplicitMods { get; init; } = [];
-    public IReadOnlyDictionary<string, int> Implicit { get; init; } = new Dictionary<string, int>();
-    public IReadOnlyDictionary<string, int> Fragments { get; init; } = new Dictionary<string, int>();
+    public IReadOnlyList<IReadOnlyDictionary<uint, int>> ExplicitMods { get; init; } = [];
+    public IReadOnlyDictionary<uint, int> Implicit { get; init; } = new Dictionary<uint, int>();
+    public IReadOnlyDictionary<uint, int> Fragments { get; init; } = new Dictionary<uint, int>();
     public int FragmentCount { get; init; }
     public int ScarabCount { get; init; }
     public IReadOnlyDictionary<string, int> ScarabKinds { get; init; } = new Dictionary<string, int>();
     public ItemRarity MapRarity { get; init; }
     public bool Corrupted { get; init; }
+    /// <summary>The Atlas passive families the map counts as held beside the opener's tree ("blight", "harvest", the
+    /// second part of a node's id): what a module's own sources of those families' stats name. A family's league block is
+    /// carried once, whoever holds it.</summary>
+    public IReadOnlySet<string> AtlasFamilies { get; init; } = System.Collections.Frozen.FrozenSet<string>.Empty;
+    /// <summary>Named, non-numeric map content selected by modules before device payment.</summary>
+    public IReadOnlySet<string> ContentFlags { get; init; } = System.Collections.Frozen.FrozenSet<string>.Empty;
 
-    public int Get(string id) => Stats.GetValueOrDefault(id);
+    public int Get(uint id) => Stats.GetValueOrDefault(id);
 
     /// <summary>Replaces one fragment contribution while preserving every other map source.</summary>
-    public MapMods WithFragmentStat(string id, int value)
+    public MapMods WithFragmentStat(uint id, int value) => WithFragmentStats(new Dictionary<uint, int> { [id] = value });
+
+    public MapMods WithContentFlags(IEnumerable<string> flags) => Copy(Stats, Fragments, ContentFlags.Concat(flags).ToHashSet(StringComparer.Ordinal));
+
+    public MapMods WithFragmentStats(IReadOnlyDictionary<uint, int> values)
     {
         var fragments = Fragments.ToDictionary();
         var stats = Stats.ToDictionary();
-        stats[id] = checked(stats.GetValueOrDefault(id) - fragments.GetValueOrDefault(id) + value);
-        fragments[id] = value;
-        return new(stats, Quality)
+        foreach (var (id, value) in values)
         {
-            ExplicitMods = ExplicitMods, Implicit = Implicit, Fragments = fragments,
-            FragmentCount = FragmentCount, ScarabCount = ScarabCount, ScarabKinds = ScarabKinds,
-            MapRarity = MapRarity, Corrupted = Corrupted,
-        };
+            stats[id] = checked(stats.GetValueOrDefault(id) - fragments.GetValueOrDefault(id) + value);
+            fragments[id] = value;
+        }
+        return Copy(stats, fragments, ContentFlags);
     }
 
-    public int Quantity => Get("map_item_drop_quantity_+%") + Get("map_implicit_item_drop_quantity_+%")
-        + Get("map_unscaled_item_drop_quantity_+%");
+    MapMods Copy(IReadOnlyDictionary<uint, int> stats, IReadOnlyDictionary<uint, int> fragments, IReadOnlySet<string> flags) => new(stats, Quality)
+    {
+        ExplicitMods = ExplicitMods, Implicit = Implicit, Fragments = fragments,
+        FragmentCount = FragmentCount, ScarabCount = ScarabCount, ScarabKinds = ScarabKinds,
+        MapRarity = MapRarity, Corrupted = Corrupted, AtlasFamilies = AtlasFamilies, ContentFlags = flags,
+    };
 
-    public int Rarity => Get("map_item_drop_rarity_+%") + Get("map_implicit_item_drop_rarity_+%")
-        + Get("map_unscaled_item_drop_rarity_+%")
-        + (Get("map_item_drop_quality_also_applies_to_map_item_drop_rarity") > 0 ? Quality : 0);
+    public int Quantity => Get(Stat.MapItemDropQuantityPlusPct) + Get(Stat.MapImplicitItemDropQuantityPlusPct)
+        + Get(Stat.MapUnscaledItemDropQuantityPlusPct);
 
-    public int PackSize => Get("map_pack_size_+%") + Get("map_implicit_pack_size_+%")
-        + Get("map_unscaled_pack_size_+%");
+    public int Rarity => Get(Stat.MapItemDropRarityPlusPct) + Get(Stat.MapImplicitItemDropRarityPlusPct)
+        + Get(Stat.MapUnscaledItemDropRarityPlusPct)
+        + (Get(Stat.MapItemDropQualityAlsoAppliesToMapItemDropRarity) > 0 ? Quality : 0);
 
-    public int MonsterLife => Get("map_monsters_life_+%");
-    public int MonsterDamage => Get("map_monsters_damage_+%");
-    public int ExtraRarePacks => Math.Max(0, Get("map_contains_x_additional_rare_packs"));
-    public int ExtraMagicPacks => Math.Max(0, Get("map_contains_x_additional_magic_packs") + PacksDropCards);
-    public int ExtraNormalPacks => Math.Max(0, Get("map_contains_x_additional_normal_packs"));
+    public int PackSize => Get(Stat.MapPackSizePlusPct) + Get(Stat.MapImplicitPackSizePlusPct)
+        + Get(Stat.MapUnscaledPackSizePlusPct);
+
+    public int MonsterLife => Get(Stat.MapMonstersLifePlusPct);
+    public int MonsterDamage => Get(Stat.MapMonstersDamagePlusPct);
+    public int ExtraRarePacks => Math.Max(0, Get(Stat.MapContainsXAdditionalRarePacks));
+    public int ExtraMagicPacks => Math.Max(0, Get(Stat.MapContainsXAdditionalMagicPacks) + PacksDropCards);
+    public int ExtraNormalPacks => Math.Max(0, Get(Stat.MapContainsXAdditionalNormalPacks));
     /// <summary>Extra magic packs whose monsters drop cards (the Divination Scarabs').</summary>
-    public int PacksDropCards => Get("map_X_magic_packs_drop_cards_from_area");
+    public int PacksDropCards => Get(Stat.MapXMagicPacksDropCardsFromArea);
     public int CardDropChance => SumWhere(id => id.Contains("divination_card", StringComparison.OrdinalIgnoreCase)
         && id.Contains("chance", StringComparison.OrdinalIgnoreCase));
     public int ScarabDropChance => SumWhere(id => id.Contains("scarab", StringComparison.OrdinalIgnoreCase)
@@ -75,9 +90,9 @@ public sealed class MapMods
         && id.Contains("drop_chance", StringComparison.OrdinalIgnoreCase)
         && !id.Contains("divination", StringComparison.OrdinalIgnoreCase));
 
-    int SumWhere(Func<string, bool> match) => Stats.Where(kv => match(kv.Key)).Sum(kv => kv.Value);
-    public int RarePackIncrease => Get("map_number_of_rare_packs_+%");
-    public int MagicPackIncrease => Get("map_number_of_magic_packs_+%");
+    int SumWhere(Func<string, bool> match) => Stats.Where(kv => match(Program.Stats.Name(kv.Key))).Sum(kv => kv.Value);
+    public int RarePackIncrease => Get(Stat.MapNumberOfRarePacksPlusPct);
+    public int MagicPackIncrease => Get(Stat.MapNumberOfMagicPacksPlusPct);
 
     public double QuantityFactor => Math.Max(0, 100 + Quantity) / 100.0;
     public double PackSizeFactor => Math.Max(0, 100 + PackSize) / 100.0;
@@ -86,15 +101,15 @@ public sealed class MapMods
         new(PackSizeFactor, ExtraNormalPacks, ExtraMagicPacks, ExtraRarePacks, RarePackIncrease, MagicPackIncrease);
 
     /// <summary>Folded into a spawned monster's life and hit (maximum_life_+% / damage_+%).</summary>
-    public Dictionary<string, int> MonsterEffectStats()
+    public Dictionary<uint, int> MonsterEffectStats()
     {
-        var extra = new Dictionary<string, int>();
-        if (MonsterLife != 0) extra["maximum_life_+%"] = MonsterLife;
-        if (MonsterDamage != 0) extra["damage_+%"] = MonsterDamage;
-        if (Get("map_monster_damage_taken_+%_final_from_atlas_keystone") is int taken and not 0)
-            extra["map_monster_damage_taken_+%_final_from_atlas_keystone"] = taken;
+        var extra = new Dictionary<uint, int>();
+        if (MonsterLife != 0) extra[Stat.MaximumLifePlusPct] = MonsterLife;
+        if (MonsterDamage != 0) extra[Stat.DamagePlusPct] = MonsterDamage;
+        if (Get(Stat.MapMonsterDamageTakenPlusPctFinalFromAtlasKeystone) is int taken and not 0)
+            extra[Stat.MapMonsterDamageTakenPlusPctFinalFromAtlasKeystone] = taken;
         // The map tier's hidden more life and damage (the area stats' tier block).
-        foreach (string hidden in new[] { MonsterModCatalog.MapHiddenLifeStat, MonsterModCatalog.MapHiddenDamageStat })
+        foreach (uint hidden in new[] { MonsterModCatalog.MapHiddenLifeStat, MonsterModCatalog.MapHiddenDamageStat })
             if (Get(hidden) is int more and not 0) extra[hidden] = more;
         return extra;
     }
@@ -109,21 +124,29 @@ public sealed class MapRunCatalog
     public sealed record Fragment(int Family, int Limit, int MinAreaLevel, IReadOnlyList<int> ModRows);
 
     public sealed record Recipe(string Id, IReadOnlyList<int> Items, bool AnyOne, int WorldArea, int AreaLevel,
-        IReadOnlyList<int> ModRows);
+        IReadOnlyList<int> ModRows)
+    {
+        /// <summary>MapDeviceRecipes.MicrotransactionPortalVariation as the 0x8f Index; 0 none. An init property so the
+        /// constructor and Deconstruct mods compiled against stay as they were.</summary>
+        public ushort PortalVariation { get; init; }
+    }
 
     readonly Dictionary<int, Fragment> _fragments;
     readonly List<Recipe> _recipes;
-    readonly Dictionary<int, (int Scale, IReadOnlyList<string> Stats)> _qualityTypes;
+    readonly Dictionary<int, ushort> _portalByArea = [];
+    readonly Dictionary<int, (int Scale, IReadOnlyList<uint> Stats)> _qualityTypes;
     readonly int? _defaultQualityType;
 
     public MapRunCatalog(IReadOnlyDictionary<int, Fragment> fragments, IReadOnlyList<Recipe> recipes,
-        IReadOnlyDictionary<int, (int Scale, IReadOnlyList<string> Stats)>? qualityTypes = null)
+        IReadOnlyDictionary<int, (int Scale, IReadOnlyList<uint> Stats)>? qualityTypes = null)
     {
         _fragments = new(fragments);
         _recipes = [.. recipes];
+        foreach (var r in _recipes)
+            if (r.PortalVariation != 0) _portalByArea.TryAdd(r.WorldArea, r.PortalVariation);
         _qualityTypes = qualityTypes is null ? [] : new(qualityTypes);
         _defaultQualityType = _qualityTypes
-            .Where(kv => kv.Value.Stats.Any(s => s.Contains("item_drop_quantity", StringComparison.OrdinalIgnoreCase)))
+            .Where(kv => kv.Value.Stats.Any(s => Program.Stats.Name(s).Contains("item_drop_quantity", StringComparison.OrdinalIgnoreCase)))
             .Select(kv => (int?)kv.Key).FirstOrDefault();
     }
 
@@ -158,15 +181,23 @@ public sealed class MapRunCatalog
                 int[] recipeMods = [.. row.Ints("Mods")];
                 recipes.Add(new(row.Text("Id") ?? "", items, anyOne,
                     area, (row.IntOrNull("AreaLevel") ?? 0),
-                    recipeMods));
+                    recipeMods) { PortalVariation = PortalVariationOf(row.IntOrNull("MicrotransactionPortalVariation")) });
             }
         }
         return new MapRunCatalog(fragments, recipes, LoadQualityTypes(folder));
     }
 
-    static Dictionary<int, (int Scale, IReadOnlyList<string> Stats)> LoadQualityTypes(string folder)
+    /// <summary>The portal variation (0x8f Index) of the recipe that opens this WorldAreas row; 0 when it has none.</summary>
+    public ushort PortalVariationOfArea(int worldArea) => _portalByArea.GetValueOrDefault(worldArea);
+
+    // MicrotransactionPortalVariation is a row of MicrotransactionPortalVariations; 0x8f names that row by its Index.
+    static ushort PortalVariationOf(int? row) =>
+        row is int r && ClientTables.TableOrNull("MicrotransactionPortalVariations")?.Row(r) is { } v
+            && v.IntOrNull("Index") is int index and > 0 and <= ushort.MaxValue ? (ushort)index : (ushort)0;
+
+    static Dictionary<int, (int Scale, IReadOnlyList<uint> Stats)> LoadQualityTypes(string folder)
     {
-        var types = new Dictionary<int, (int, IReadOnlyList<string>)>();
+        var types = new Dictionary<int, (int, IReadOnlyList<uint>)>();
         if (!ClientTables.Has("Stats") || !ClientTables.Has("AlternateQualityTypes")) return types;
         var stats = ClientTables.Table("Stats").Select(r => r.Text("Id") ?? "").ToList();
         var alt = ClientTables.Table("AlternateQualityTypes");
@@ -174,8 +205,8 @@ public sealed class MapRunCatalog
         foreach (var r in alt)
         {
             int scale = (r.IntOrNull("__col5") ?? 100);
-            string[] ids = [.. r.Ints("MapStats")
-                    .Where(i => i >= 0 && i < stats.Count).Select(i => stats[i]).Where(id => id.Length > 0)];
+            uint[] ids = [.. r.Ints("MapStats")
+                    .Where(i => i >= 0 && i < stats.Count && stats[i].Length > 0).Select(i => (uint)i + 1)];
             if (ids.Length > 0) types[row] = (scale, ids);
             row++;
         }
@@ -204,9 +235,9 @@ public sealed class MapRunCatalog
     /// <summary>The map item's rolled mods and quality, plus each scarab/fragment's MapFragmentMods (StatNMin).</summary>
     public MapMods Of(IReadOnlyList<MapDevice.Slot> slots, ModCatalog mods)
     {
-        var explicitMods = new List<IReadOnlyDictionary<string, int>>();
-        var implicitStats = new Dictionary<string, int>();
-        var fragmentStats = new Dictionary<string, int>();
+        var explicitMods = new List<IReadOnlyDictionary<uint, int>>();
+        var implicitStats = new Dictionary<uint, int>();
+        var fragmentStats = new Dictionary<uint, int>();
         var scarabKinds = new Dictionary<string, int>();
         int quality = 0, fragmentCount = 0, scarabCount = 0;
         var rarity = ItemRarity.Normal;
@@ -220,7 +251,7 @@ public sealed class MapRunCatalog
                 corrupted = slot.Corrupted;
                 foreach (var mod in slot.Mods.Where(m => m.Section == ModSection.Explicit))
                 {
-                    var own = new Dictionary<string, int>();
+                    var own = new Dictionary<uint, int>();
                     AddItemMods(own, [mod], mods);
                     explicitMods.Add(own);
                 }
@@ -239,12 +270,13 @@ public sealed class MapRunCatalog
                     if (System.Text.RegularExpressions.Regex.Match(leaf, @"^Scarab([A-Za-z]+?)\d") is { Success: true } kind)
                     {
                         string name = kind.Groups[1].Value.ToLowerInvariant();
+                        if (name.EndsWith("new", StringComparison.Ordinal)) name = name[..^3];
                         scarabKinds[name] = scarabKinds.GetValueOrDefault(name) + 1;
                     }
                 }
             }
         }
-        var sum = new Dictionary<string, int>();
+        var sum = new Dictionary<uint, int>();
         foreach (var part in explicitMods.Append(implicitStats).Append(fragmentStats))
             foreach (var (id, value) in part) sum[id] = sum.GetValueOrDefault(id) + value;
         return new MapMods(sum, quality)
@@ -258,7 +290,7 @@ public sealed class MapRunCatalog
     public MapMods OfRecipe(Recipe recipe, ModCatalog catalog)
     {
         if (recipe.ModRows.Count == 0) return MapMods.None;
-        var sum = new Dictionary<string, int>();
+        var sum = new Dictionary<uint, int>();
         AddModRows(sum, recipe.ModRows, catalog);
         // The recipe's mods go into the area stats unscaled, as an item's implicits do.
         return sum.Count == 0 ? MapMods.None : new MapMods(sum) { Implicit = sum };
@@ -268,15 +300,23 @@ public sealed class MapRunCatalog
     {
         why = "";
         var count = new Dictionary<int, int>();
+        int divineVessels = 0;
         foreach (var slot in fragments)
         {
+            if (PantheonCatalog.IsDivineVessel(slot.BaseId) && ++divineVessels > 1)
+            {
+                why = "Only 1 Divine Vessel can be used at once.";
+                return false;
+            }
             if (FragmentOf(slot.BaseRow) is not { } fragment) continue;
             if (areaLevel > 0 && areaLevel < fragment.MinAreaLevel)
             {
                 why = $"{slot.Name} needs an area level of {fragment.MinAreaLevel}.";
                 return false;
             }
-            int n = count[fragment.Family] = count.GetValueOrDefault(fragment.Family) + 1;
+            // MapFragmentMods stores 149 (or null) for ungrouped fragments/oils/vessels without a family; count each BaseRow separately.
+            int familyKey = fragment.Family is < 0 or 149 ? -slot.BaseRow - 1 : fragment.Family;
+            int n = count[familyKey] = count.GetValueOrDefault(familyKey) + 1;
             if (n > fragment.Limit)
             {
                 why = $"Only {fragment.Limit} of that kind of map fragment can be used at once.";
@@ -286,23 +326,23 @@ public sealed class MapRunCatalog
         return true;
     }
 
-    static void AddItemMods(Dictionary<string, int> sum, IReadOnlyList<ItemMod> mods, ModCatalog catalog)
+    static void AddItemMods(Dictionary<uint, int> sum, IReadOnlyList<ItemMod> mods, ModCatalog catalog)
     {
         foreach (var (id, value) in ItemModStats.Sum([new Item(0, [], 0) { Mods = mods }], catalog))
             if (value != 0) sum[id] = sum.GetValueOrDefault(id) + value;
     }
 
-    void AddQuality(Dictionary<string, int> sum, byte quality, byte? alternate)
+    void AddQuality(Dictionary<uint, int> sum, byte quality, byte? alternate)
     {
         if (quality == 0) return;
         if ((alternate ?? _defaultQualityType) is not int type || !_qualityTypes.TryGetValue(type, out var spec)) return;
         int amount = quality * spec.Scale / 100;
         if (amount == 0) return;
-        foreach (string id in spec.Stats)
+        foreach (uint id in spec.Stats)
             sum[id] = sum.GetValueOrDefault(id) + amount;
     }
 
-    static void AddModRows(Dictionary<string, int> sum, IReadOnlyList<int> rows, ModCatalog catalog)
+    static void AddModRows(Dictionary<uint, int> sum, IReadOnlyList<int> rows, ModCatalog catalog)
     {
         foreach (int row in rows)
             if (catalog.Row(row) is { } mod)
