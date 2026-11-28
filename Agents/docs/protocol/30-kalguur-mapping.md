@@ -942,3 +942,78 @@ unchanged — `0x16` remains the message the client would have sent for the same
 
 This is a deliberate, documented stand-in, not a claim that the client works: replace it the moment a real entry is found
 (the live breakpoint on `0x140d960f0` / `0x140ddd9b0` named in §12 is what would settle it).
+
+## 15. What the Rewards window's ctor builds, and why no message can open it (2026-11-28)
+
+The ctor `0x140512680` takes **no arguments** and builds the whole window: a panel, the title label from ClientString
+`0x1ccd`, an "Apply Item Filter" button, the "Take All" and "Discard All" containers with their click handlers
+(`0x140515430`, `0x1405154a0`), a 1408-byte reward grid, and a close button. It also subscribes two observer adapters:
+one to a global 864-byte singleton, one to whichever type-tagged record in `*(game+53208…)` carries type id `155`
+(`0x9b`). The four job-type captions exist in the ctor but that block is **skipped at build time** (`if (this[+0x380]==0)
+goto skip`) and applied by `0x140515d50` during the fill instead. `[read-in-disassembler]`
+
+**`window+0x340` is not a control.** It is `*(singleton+840)` — the client's in-game **game-state object**: it owns the
+writer the close handler uses to send C→S `0x85`, the "in game" flag at `+0x55232`, the type-tagged record list at
+`53208`, and the reward inventory at `+0xCA10`. The ctor writes it **once, unconditionally**, so it is non-null from HUD
+construction onward and the server cannot influence it. The fill's `if (*(window+0x340)==0) return;` is therefore a
+defensive null check that never fires in a live client — an earlier reading here took `+0x340` for a parent container the
+server had to populate, which is wrong. `[read-in-disassembler]`
+
+**What the fill takes.** `sub_1405149f0(window, vector<u32>* items, shared_ptr session)`:
+
+* `items` are **inventory item ids**: each one becomes a `VillageWidget` whose ctor resolves it with
+  `Inventory_Resolve(game+0xCA10, …)`. They are the reward items the client already knows, not record rows.
+* `session` is an element pointer into a 57-byte-stride row table whose **index is the job type** (5 Mapping, 6
+  Shipping); its pointee's `+16` is the dword the close path hands to `game vtbl[0xF98]` (Mapping) or `[0xF68]`
+  (Shipping). A zeroed pointee yields job type 10, which draws the Mapping captions — useful for a test harness.
+* Both producers are `not-established`: nothing in the image builds them.
+
+**Closing the window sends C→S `0x85`** (a 2-byte id) through the game state's writer. `[read-in-disassembler]`
+
+**No server message can open it.** Only the fill sets `window+0x1e8` bit `0x800`, and the fill's callers are exactly the
+four stubs of §12; the record and service subscriptions' class slots are the destructor pair plus a layout pass that only
+runs while the window is *closed*, so a record notification can never reach the fill. No timer, no ruleset event, and no
+other reader of `*(hud+0x630)+0x2e8` or `state+0x9b8` exists. `[read-in-disassembler]`
+
+The cheapest proof that the window itself works is client-side, not server-side: take `hud = *(game+0x630)` and
+`win = *(hud+0x2e8)`, then call `0x1405149f0(win, &empty_vector, &zeroed_session)` and the empty Rewards window opens.
+Settling whether the game itself ever dispatches those stubs needs a hardware breakpoint on `0x140d960f0` /
+`0x140ddd9b0`. `[inferred-from-caller]`
+
+## 16. `0x7b` cannot open this window, and a dispute about the gate (2026-11-28)
+
+**`0x7b` reaches no window at all in this build.** The handler `0x142169dd0` (sole caller `0x142150cca` inside
+`0x142150ae0`) is a pure switch on the kind byte: every case only notifies a subscriber list at its own offset
+(`0x54`→`+0x61f8`, `0x55`→`+0x6278`, `0x56`→`+0x62f8`, `0x57`→`+0x64f8`, `0x58`→`+0x6378`, `0x59`→`+0x6578`,
+`0x5a`→`+0x65f8`, `0x5b`→`+0x63f8`, `0x5c`→`+0x6678`, `0x5d`→`+0x6478`) and calls no window function. The screen table at
+`0x142fd89f0` has **zero** references anywhere in the image. So the "`0x7b` kind → screen table" wording used earlier in
+this doc describes the shape of the message, not a dispatch: a kind is a notification topic, and the window that reacts
+to `0x5c` is the map-runners window because it subscribes to that topic. There is no kind for the Rewards window, no
+case for it, and no subscriber slot — **no server message can open it.** `[read-in-build]`
+
+**How a settlement window is actually opened**, from the ones that work: the Settlers UI manager ctor `0x140d632c0`
+builds every window **eagerly** (none is ever constructed on demand), each window's open entry is a function-pointer slot
+with no static caller (`0x140d95fd0`/`0x140ddd910` map-runners, `0x140d7ca00` black market, `0x140b91400` currency
+exchange), and every open entry does the same three things: set the HUD's selected-screen byte, populate from the
+settlement record the window already holds, then show through the one generic primitive
+`0x140774d20(container, window, 0, 1, 1, 0)`. `[read-in-build]`
+
+**Dispute: what `window+0x340` is.** Two readings of the same field (`+0x68` in the decompiler's locals), both from
+disassembly, disagree:
+
+* The ctor was read as writing `+0x340 = sub_1400f3740()` **unconditionally**, giving the in-game game-state object
+  (it owns the `0x85` writer at `+0x49800`, the in-game flag at `+0x55232`, the type-tagged record list at `53208` and
+  the reward inventory at `+0xca10`), so the fill's `if (*(window+0x340)==0) return;` would never fire.
+* The window-patterns pass read the same store as `param_1[0x68] = sub_1400f3740()` = `*(ctx+0x348)` = the
+  **ClientVillage**, a construction-time snapshot taken while the field is still zeroed — so if the manager is built
+  before any ClientVillage exists the field stays 0 **forever** and the fill returns immediately, which is exactly what
+  an always-`0/90` panel would look like.
+
+This is not settled by more static reading. It is settled by one live read:
+`[[[hud+0x630]]+0x2e8]+0x340` (and `+0x350` for the record) in a running client. Until then neither reading may be
+presented as the cause. `[not-established]`
+
+**Two smaller corrections from the same pass.** The Shipping side has no stub of its own: the four callers of
+`0x1405149f0` are two bodies times two host-adapter variants, and the job type differs only on the session and record,
+so one window serves both jobs. And the ClientString ids in this doc are 1-based rows: `0x1cd2` is row 7378
+`KalguurShippingRewardsDisgardAllWarning`, so the earlier "row 7377" is off by one. `[read-in-build]`

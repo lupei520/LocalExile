@@ -15,30 +15,29 @@ using static Program;
 /// </summary>
 static partial class ShaperBurn
 {
-    internal static async Task Apply(ClientState conn, DamagePacket perSecond, double seconds, double now, double[] carry)
+    internal static async Task Apply(Player player, DamagePacket perSecond, double seconds, double now, double[] carry)
     {
-        if (conn.Immune || conn.PlayerLife == 0 || InGracePeriod(conn)) return;
-        var (remote, stream, ciphers) = conn.Wire;
-        bool died = false, shieldChanged = false;
-        await SendWorldRecord(remote, stream, ciphers, conn, PlayerId, [], null, atGate: () =>
+        if (player.Immune || player.PlayerLife == 0 || InGracePeriod(player)) return;
+                bool died = false, shieldChanged = false;
+        await SendWorldRecord(player, player.Id, [], null, atGate: () =>
         {
-            lock (conn.Monsters)
+            lock (player.Area.Monsters)
             {
-                if (!CurrentGameWork || conn.Closed || conn.LeavingArea || conn.Paused) return null;
-                if (conn.Immune || conn.PlayerLife == 0 || InGracePeriod(conn)) return null;
-                var stats = CharacterPlayerStats(conn);
+                if (!CurrentGameWork || player.Closed || player.LeavingArea || player.Paused) return null;
+                if (player.Immune || player.PlayerLife == 0 || InGracePeriod(player)) return null;
+                var stats = CharacterPlayerStats(player);
                 int Get(string name) => Stats.Key(name) is uint key ? stats.GetValueOrDefault(key) : 0;
-                var immune = PlayerImmunities(conn);
-                double shieldBefore = conn.EnergyShield.Current;
-                uint lifeBefore = conn.PlayerLife;
+                var immune = PlayerImmunities(player);
+                double shieldBefore = player.EnergyShield.Current;
+                uint lifeBefore = player.PlayerLife;
                 int lifeDamage = 0;
                 foreach (var type in DamageTypes.ConversionOrder)
                 {
                     int slot = (int)type;
                     double resistance = type == DamageType.Physical
-                        ? PlayerDamageReduction(conn, stats).Physical
-                        : Math.Min(Resistance(conn, type), MaxResistance(conn, type));
-                    double factor = conn.ElementalAilments.DamageTakenFactor(now,
+                        ? PlayerDamageReduction(player, stats).Physical
+                        : Math.Min(Resistance(player, type), MaxResistance(player, type));
+                    double factor = player.ElementalAilments.DamageTakenFactor(now,
                         Get("base_damage_taken_+%") + Get(type.ToString().ToLowerInvariant() + "_damage_taken_+%"));
                     double earned = (immune.Contains(type)
                             ? 0
@@ -48,25 +47,25 @@ static partial class ShaperBurn
                     carry[slot] = earned - damage;
                     if (damage <= 0) continue;
                     lifeDamage += type == DamageType.Chaos
-                        ? conn.EnergyShield.Damage(damage, false, now)
-                        : IncomingResourceDefences.DamageOverTime(conn.EnergyShield, damage,
-                            Get(IncomingResourceDefences.BypassStat), now, ref conn.NonChaosDotBypassCarry);
+                        ? player.EnergyShield.Damage(damage, false, now)
+                        : IncomingResourceDefences.DamageOverTime(player.EnergyShield, damage,
+                            Get("base_non_chaos_damage_bypass_energy_shield_%"), now, ref player.NonChaosDotBypassCarry);
                 }
-                conn.PlayerLife = (uint)Math.Max(0, (long)conn.PlayerLife - lifeDamage);
-                shieldChanged = conn.EnergyShield.Current != shieldBefore;
-                if (died = lifeBefore > 0 && conn.PlayerLife == 0)
+                player.PlayerLife = (uint)Math.Max(0, (long)player.PlayerLife - lifeDamage);
+                shieldChanged = player.EnergyShield.Current != shieldBefore;
+                if (died = lifeBefore > 0 && player.PlayerLife == 0)
                 {
-                    conn.InvalidateIncomingHits();
-                    RecordHardcoreDeath(conn);
+                    player.InvalidateIncomingHits();
+                    RecordHardcoreDeath(player);
                 }
-                Console.WriteLine($"[gateway] {remote} [Shaper] the beam burns for {lifeDamage} over {seconds:0.0} s " +
-                    $"(shield {shieldBefore:0}/{conn.EnergyShield.Current:0}), life {conn.PlayerLife}/{conn.PlayerMaxLife}");
-                return lifeBefore == conn.PlayerLife
+                Console.WriteLine($"[gateway] {player.Connection.Remote} [Shaper] the beam burns for {lifeDamage} over {seconds:0.0} s " +
+                    $"(shield {shieldBefore:0}/{player.EnergyShield.Current:0}), life {player.PlayerLife}/{player.PlayerMaxLife}");
+                return lifeBefore == player.PlayerLife
                     ? null
-                    : InstanceProtocol.LifeUpdate(PlayerId, conn.PlayerLife, conn.PlayerReservedLife);
+                    : InstanceProtocol.LifeUpdate(player.Id, player.PlayerLife, player.PlayerReservedLife);
             }
         });
-        if (shieldChanged) await SendPlayerEnergyShield(remote, stream, ciphers, conn);
-        if (died) await PlayerDied(remote, stream, ciphers, conn, "[Shaper] celestial beam");
+        if (shieldChanged) await SendPlayerEnergyShield(player);
+        if (died) await PlayerDied(player, "[Shaper] celestial beam");
     }
 }

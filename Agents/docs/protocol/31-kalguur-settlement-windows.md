@@ -190,3 +190,53 @@ Open:
 - `village+0xC40C` (treasury gold) has no static writer anywhere in 108,841 decompiled bodies apart from the
   populator's zeroing at `214/FUN_14214b4a0.c:1263`, so it needs a live write-watch;
 - the `+0x160` recruit-list writer and the `0x74` record prerequisites are still unknown (both need hooks).
+
+## 10. The town's worker list: one worker row, and what the panel reads (2026-11-28)
+
+The workers are the `0x9b` town record's own list (`record+0x160`, 184-byte elements), replaced by subtag 0 of the
+record's message and appended to by subtag 5 ([30](30-kalguur-mapping.md) §6). One row that carries a single
+`(job type, skill)` pair is **14 bytes**:
+
+| Bytes | Field | What the client does with it |
+|---|---|---|
+| `u32` | name word 1 | a `Words` key: `0x1424c9080` reads 4 bytes and resolves it through the table's hash map into a handle at row `+0x08` |
+| `u32` | name word 2 | the same, at row `+0x18`; the two `Words` rows are the worker's name `[candidate]` |
+| `u16` | wage | row `+0xa0`; the panel prints it and adds the rows up |
+| `u8` | pair count | how many 24-byte `(type, skill)` elements follow |
+| `u8`, `u8` | job type, skill level | `0x1424c8f00` reads the type as **one byte** and resolves it as a `VillageJobTypes` **row index**; the skill byte is stored raw at the element's `+0x10` |
+| `u8` | `VillageJobs` row | `0x1417737d0` reads **one byte** (`lea r9,[r8+1]`; `movzx edi,byte ptr [r8+rax]`) and `0x14223f970` turns it into the 16-byte `ChildHandle` at row `+0xa8` |
+
+So a row is `13 + pair count` bytes. The row reader is `0x1424c7ca0` and the one that also takes the job byte is
+`0x1424c7f80`. **A recruit row is the same row plus a `u32` price**, which `0x141773300`
+stores raw at `+0xa8` (`mov ecx,[r8+rax]` … `add rbx,0B0h`, 176-byte elements) — that dword, not a job handle, is what
+[30](30-kalguur-mapping.md) §6 used to call the worker's job field. `[confirmed]`
+
+**A job byte the table does not have is not a crash.** `0x14223f970` bounds-checks the index (`row < rows`) and returns a
+**null row** otherwise; `0x1417737d0` throws `Utility::BufferUnderflow` only when the byte is missing from the frame. A
+null row leaves the worker in the list and makes it invisible to everything keyed on the job — the per-device counters
+(`0x14054d9a0`, `0x14053d710`) skip any row whose `+0xa8` is null. A wrong job byte therefore drops workers from the
+**counts**, not from the list. `[confirmed]`
+
+**Idle is `VillageJobs` row 0, and row 0 is in range.** Row 0 is `{JobType 0, __col1 0, Status "Idling"}` and
+`VillageJobTypes` row 0 is `Idling`, so an idle worker carries job byte `0` **and** pair type `0`; nothing walks off a
+table. The caps the window prints are the `VillageJobTypes` caps through `VillageBaseStats`: Idling **90**, Mining 12,
+Smelting 6, Farming 3, Disenchanting 6, Mapping **6**, Shipping 6, Fishing 69 — that is where "Available Workers n/90"
+and "Map Device n/6" come from. `[confirmed]` for the caps; which bucket each count is taken from is `[candidate]`.
+
+**Which device a worker belongs to is the job byte alone** — there is no device index in the row, and none in the
+settlement block. The device column resolves its own `VillageJobs` row from the pair `(u8 device index, VillageJobTypes
+row 5 = Mapping)` through `VillageJobTable_Lookup` (`0x142264e40`), with the device index at `panel+0x6e0` /
+`device+0x6e0`, then counts the record's rows whose `+0xa8` equals that row (`0x14054d9a0` writes the label,
+`0x14053d710` the crew count). Those rows are 18, 19 and 20 (`JobType 5`, `__col1` 0/1/2), so **a runner shows under
+device N only while its job byte is the `VillageJobs` row with `JobType 5` and `__col1 == N`**. `[confirmed]`
+
+**What the server writes.** `VillageWorkers.Row` = `u32 · u32 · u16 · 0x01 · u8 type · u8 skill · u8 job` = 14 bytes, and
+`Recruit` appends the price dword for 17: both match the two readers byte for byte. Subtag 0's count is read **once**
+(`0x141767f60`); subtag 1 reads a byte *and* the list's own count, which is why the recruit frame writes its count twice.
+An idle worker's `0` in the job byte is the correct value. `[confirmed]`
+
+The row being correct is why an empty panel cannot come from the row. What is left is `[not-established]`: whether the
+worker editor holds the record at all while its numbers stay at `0/90` and `0/6` (the Mapping panel keeps the record at
+`panel+0x2e0` and every count returns early at its constructor value when that slot is null), and which of the two fields
+"Show Idle Only" tests — an idle worker carries `0` in both, so either test is satisfied. `KalguurWorkerEditor::
+UpdateWorkers` is known by name from RTTI only (§7), so the filter expression itself is not pinned down.

@@ -160,6 +160,30 @@ static class AtlasBosses
     internal const int BrainSmallBarrageEffect = 11732;
     internal const int BrainDecelProjEffect = 11752;
 
+    internal const string ShaperPortalArt = ShaperArt + "shaper_portal/rig.ao";
+    // stands about as wide as he is tall, so a few cells round it is walking into it.
+    internal const double ReturnPortalRadius = 4;
+    /// <summary>The dome over the middle of the arena the barrage leaves a safe spot in: Zana's super shield, 215.986 units out (immunityshield.sm), in cells.</summary>
+    internal const double SafeBubbleRadius = 215.986 / (250.0 / 23.0);
+    internal static readonly string[] BanishAreas =
+    [
+        "MapEndlessLedge2_21_", // EndGameAtlasShaperPrison: Penitentiary Incarcerator
+        "MapEndlessLedge2_22", //  EndGameAtlasShaperPits: Olof, Son of the Headsman
+        "MapEndlessLedge2_19", //  EndGameAtlasShaperForest: Queen of the Great Tangle
+        "MapEndlessLedge2_29", //  the same
+        "MapEndlessLedge2_27", //  EndGameAtlasShaperBelly: Nightmare Manifest
+        "MapEndlessLedge2_25", //  EndGameAtlasShaperHouse: Tyrant
+        "MapEndlessLedge2_18", //  EndGameAtlasShaperHouse: Merveil, the Reflection and the Returned
+        "MapEndlessLedge2_28", //  the same
+        "MapEndlessLedge2_23", //  EndGameAtlasShaperDungeon: Piety the Empyrean
+        "MapEndlessLedge2_26_", // EndGameAtlasShaperDungeon: Shadow of the Vaal
+        "MapEndlessLedge2_20", //  EndGameAtlasShaperSceptre: Planus, Hollow Soul
+        "MapEndlessLedge2_30", //  EndGameAtlasShaperSceptre: The High Templar
+    ];
+    // When the way back opens at the latest, should the memory's boss not be placeable at all: a player is never left in
+    // there with nothing to do.
+    internal const double BanishTimeoutSeconds = 240;
+
     // Originator / Memory Pinnacles & Minibosses GrantedEffects.
     internal const int NeglectSpawnLasersEffect = 8349;
     internal const int NeglectAccelProjEffect = 12572;

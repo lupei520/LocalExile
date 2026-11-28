@@ -1443,7 +1443,7 @@ public sealed class SkillCatalog
             Count = Math.Max(1, count),
             // A skill whose stat set says the shot pierces (the Shaper's orbs and his bullet hell) passes through
             // every target it meets.
-            Pierce = Get("always_pierce") != 0 ? -1 : 0,
+            Pierce = Get(Stat.AlwaysPierce) != 0 ? -1 : 0,
             SpiralTimeMs = Get(Stat.ProjectileSpiralNovaTimeMs),
             SpiralAngle = Get(Stat.ProjectileSpiralNovaAngle),
             SpiralStartAngle = Get(Stat.ProjectileSpiralNovaStartingAngleOffset),

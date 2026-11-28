@@ -19,22 +19,22 @@ static class ShaperBubble
     static double until = double.NegativeInfinity;
 
     /// <summary>Raises the bubble over <paramref name="at"/> in the area the fight is in.</summary>
-    internal static void Open(ClientState conn, (int X, int Y) at, double now, double seconds)
+    internal static void Open(Player player, (int X, int Y) at, double now, double seconds)
     {
         centre = at;
-        arena = conn.Layout.Hash;
+        arena = player.Layout.Hash;
         until = now + seconds;
     }
 
     internal static void Close() => until = double.NegativeInfinity;
 
     /// <summary>The damage funnel: what a hit would take from a player under the bubble is nothing.</summary>
-    internal static int Absorb(ClientState conn, int damage)
+    internal static int Absorb(Player player, int damage)
     {
-        if (damage <= 0 || conn.Closed || conn.LeavingArea || conn.PlayerLife == 0) return damage;
-        double now = conn.Clock.Elapsed.TotalSeconds;
-        if (now >= until || conn.Layout.Hash != arena) return damage;
-        var here = conn.Walk.Position(now);
+        if (damage <= 0 || player.Closed || player.LeavingArea || player.PlayerLife == 0) return damage;
+        double now = player.Clock.Elapsed.TotalSeconds;
+        if (now >= until || player.Layout.Hash != arena) return damage;
+        var here = player.Walk.Position(now);
         double dx = here.X - centre.X, dy = here.Y - centre.Y;
         return dx * dx + dy * dy <= AtlasBosses.SafeBubbleRadius * AtlasBosses.SafeBubbleRadius ? 0 : damage;
     }
