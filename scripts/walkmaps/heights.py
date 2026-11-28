@@ -1,4 +1,4 @@
-"""Terrain height grid from a placed-tile capture (scripts/re/frida/capture-terrain-tiles.js).
+"""Terrain height grid from a placed-tile capture (F:/LocalExile-RE-Database/scripts/re/frida/capture-terrain-tiles.js).
 
 Usage: python scripts/walkmaps/heights.py <tiles_N.json> <area id> <seed>
 Writes data/walkability/<area>_seed<seed>.heights.bin (int16 per cell, row by row) and .heights.json {w, h}, which

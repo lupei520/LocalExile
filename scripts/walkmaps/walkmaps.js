@@ -231,7 +231,7 @@ function hookDoodads(exe) {
 
 // The level generator's trace (Agents/docs/re/011-level-generation.md §8): while 0x142054070 generates an area, every
 // random draw on its thread, then the placed tile grid. walkmaps.py writes <area>_seed<seed>.gen.json, which
-// `dotnet run --project scripts/re/levelgen -- compare` checks the server's generator against, draw by draw.
+// `dotnet run --project F:/LocalExile-RE-Database/scripts/re/levelgen -- compare` checks the server's generator against, draw by draw.
 //   draws: [kind, caller VA, argument, result]; kind 'n' = 0x141ffff70(n), 'u' = 0x141f63a20(n) called directly,
 //   'r' = a raw mt19937 draw (0x140a0ae10) not made by those two, 'l' = LCG bits (0x140e3d630).
 //   tiles: [x, y, .tdt path, height (+0x30), rotation (+0x36), flags +0x34, +0x35] for every non-empty grid entry.

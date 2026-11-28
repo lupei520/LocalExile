@@ -63,7 +63,7 @@ Check-Exit 'dotnet build'
 
 # One shared folder, one runtime: the servers and GamePack, the release's extraction. It finds Tools\ooz above its folder.
 $app = Join-Path $package 'app'
-foreach ($project in 'src\GameServer.Patch', 'src\GameServer.Auth', 'src\GameServer.Gateway', 'scripts\re\game-pack') {
+foreach ($project in 'src\GameServer.Patch', 'src\GameServer.Auth', 'src\GameServer.Gateway', 'F:/LocalExile-RE-Database/scripts/re/game-pack') {
     Step "publishing $project ..."
     dotnet publish $project.Replace('\', [IO.Path]::DirectorySeparatorChar) @properties -r $runtime --self-contained true -o $app
     Check-Exit "dotnet publish $project"
@@ -87,9 +87,9 @@ Get-ChildItem (Join-Path $package 'Leagues') -Recurse -Directory -Filter Binarie
 
 # The servers build data\*.db from sql\ (Agents\docs\dev\databases.md).
 Copy-Into 'sql' 'sql'
-Copy-Into 'scripts\re\divination_cards.py' 'scripts\re\divination_cards.py'
-Get-ChildItem 'scripts\re\divination' -Filter '*.py' -File | ForEach-Object {
-    Copy-Into $_.FullName (Join-Path 'scripts\re\divination' $_.Name)
+Copy-Into 'F:/LocalExile-RE-Database/scripts/re/divination_cards.py' 'F:/LocalExile-RE-Database/scripts/re/divination_cards.py'
+Get-ChildItem 'F:/LocalExile-RE-Database/scripts/re/divination' -Filter '*.py' -File | ForEach-Object {
+    Copy-Into $_.FullName (Join-Path 'F:/LocalExile-RE-Database/scripts/re/divination' $_.Name)
 }
 
 # The bundled runtime of the extraction (Node, for GamePack's Oodle decoder), and the manifest with each entry's program.

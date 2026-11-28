@@ -1,5 +1,5 @@
 """Plays a scripted input scenario on a session client with real mouse input and records where the client has every
-object (scripts/re/frida/trace-sync.js), to compare with the Gateway's Game_TRACE=sync estimates (sync_report.py).
+object (F:/LocalExile-RE-Database/scripts/re/frida/trace-sync.js), to compare with the Gateway's Game_TRACE=sync estimates (sync_report.py).
 
     .venv/Scripts/python.exe scripts/dev/sync_drive.py --session sync --out logs/sync-client.jsonl walk-clicks
 
