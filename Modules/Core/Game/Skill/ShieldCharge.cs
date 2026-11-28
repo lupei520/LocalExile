@@ -69,7 +69,7 @@ public static partial class Game
         return new SkillCatalog.Unarmed(attackMs > 0 ? attackMs : WeaponFor(conn).AttackMs, min, Math.Max(min, max), WeaponFor(conn).Range);
     }
 
-    // The client's charge hits (Frida 2026-11-01, scripts/re/frida/trace-charge-hits.js): a path hit at its position as it
+    // The client's charge hits (Frida 2026-11-01, F:/LocalExile-RE-Database/scripts/re/frida/trace-charge-hits.js): a path hit at its position as it
     // starts and then about every 100 ms (every ~8 cells at charge speed), each within 8 cells, and a final hit within
     // 16 cells where it arrives. The server lands them on its own walk at the same cadence; each monster takes one path hit
     // per charge (neighbouring path areas overlap), and the final hit reaches every monster in its area.

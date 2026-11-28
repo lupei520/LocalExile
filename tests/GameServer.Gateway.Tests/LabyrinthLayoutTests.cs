@@ -77,7 +77,7 @@ public sealed class LabyrinthLayoutTests
         }
     }
 
-    // The client's own layout for seed 0, Normal (scripts/re/frida/lab-layout.py): its rooms, connections (-1: out) and
+    // The client's own layout for seed 0, Normal (F:/LocalExile-RE-Database/scripts/re/frida/lab-layout.py): its rooms, connections (-1: out) and
     // secrets with their numbers; the port matched all 168 dumped (42 seeds × 4 tiers, lg.ps1 lablayout).
     [GameFilesFact]
     public void TheDaysLayoutMatchesTheClients()

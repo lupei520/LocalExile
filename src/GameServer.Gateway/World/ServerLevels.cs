@@ -10,7 +10,7 @@ using LeagueCategory = GameServer.Core.World.LeagueCategory;
 /// for an area the port reproduces 1:1, the Gateway generates the layout itself from the seed instead of reading the
 /// client's capture: the walkability grid (doodad collision included), every cell's ground height, and the area
 /// transitions and waypoint. Supported areas are world.db's server_level_areas rows with generated = 1 (taken from the
-/// level generator's gate, scripts/re/levelgen/gate-baseline.json, by a world update). Needs the game
+/// level generator's gate, F:/LocalExile-RE-Database/scripts/re/levelgen/gate-baseline.json, by a world update). Needs the game
 /// files extracted to data/game-files.zip (<see cref="GamePack"/>); Game_SERVER_LEVELS=0 turns it off.</summary>
 public static class ServerLevels
 {

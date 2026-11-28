@@ -30,7 +30,7 @@ public readonly record struct CastAnimationClip(string Name, uint Index, int Len
 
 /// <summary>
 /// The "contact" keyframe of the character classes' animations (client.db's animation_* tables, from data/animation-contacts.json written by
-/// <c>python -I scripts/re/anim_contacts.py</c> from each class's rig .amd and .ao event lists): per animated object, per
+/// <c>python -I F:/LocalExile-RE-Database/scripts/re/anim_contacts.py</c> from each class's rig .amd and .ao event lists): per animated object, per
 /// animation, its length and the contact time in ms, and the keyframe's position in the model's space ("positions").
 /// A spell is released at the contact, which the client scales with the cast time, so the server releases it at the
 /// same fraction of the cast (Witch spell_projectile_wand: 599 of 1066 ms); an ordinary arrow or wand bolt leaves from

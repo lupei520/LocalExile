@@ -18,7 +18,7 @@ using GameServer.Core;
 /// template's socket index (6) and the others small passives.</item>
 /// </list>
 ///
-/// Measured with <c>scripts/re/frida/trace-cluster-ids.js</c> on the live client: a large 8/2 in cell 20 gives
+/// Measured with <c>F:/LocalExile-RE-Database/scripts/re/frida/trace-cluster-ids.js</c> on the live client: a large 8/2 in cell 20 gives
 /// 195..206 (socket 206/198, notables 196/200/204 and smalls 195/197/202), a medium 4/1 in cell 51 gives
 /// 208/209/211 (smalls) and 212 (socket), the same medium in cell 53 gives 225/228/229 and 226.
 /// </summary>

@@ -178,7 +178,7 @@ public sealed record RoomFile(int Version, IReadOnlyList<string> Dictionary, str
 
     /// <summary>Whether a room object's type is a quest server object: an NPC (Fairgraves on his ship, Piety in The Upper
     /// Prison and at Prisoner's Gate), a quest object (MerveilExitBlocker, the spike blockage) or a quest chest (the
-    /// Allflame's); lore objects (Metadata/NPC/Info/: letters, diaries) are not. scripts/re/atlas room-points keeps the
+    /// Allflame's); lore objects (Metadata/NPC/Info/: letters, diaries) are not. F:/LocalExile-RE-Database/scripts/re/atlas room-points keeps the
     /// rooms that have one, and the Gateway places those objects where the client placed the room.</summary>
     public static bool IsQuestObject(string type) =>
         (type.StartsWith("Metadata/NPC/", StringComparison.OrdinalIgnoreCase) || type.StartsWith("Metadata/QuestObjects/", StringComparison.OrdinalIgnoreCase)
@@ -187,7 +187,7 @@ public sealed record RoomFile(int Version, IReadOnlyList<string> Dictionary, str
 
     /// <summary>Whether a room object's type is the Labyrinth's own furniture: the arena's doors, the boss markers, an
     /// Izaro's speech object, the trial objects a room raises. They live under Metadata/Terrain/Labyrinth/Objects/, which
-    /// is not a quest object, so scripts/re/atlas room-points keeps their room only because of this.</summary>
+    /// is not a quest object, so F:/LocalExile-RE-Database/scripts/re/atlas room-points keeps their room only because of this.</summary>
     public static bool IsLabyrinthObject(string type) =>
         type.StartsWith("Metadata/Terrain/Labyrinth/Objects/", StringComparison.OrdinalIgnoreCase);
 

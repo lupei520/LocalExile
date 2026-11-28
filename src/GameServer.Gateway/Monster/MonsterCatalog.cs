@@ -5,7 +5,7 @@ using GameServer.Core;
 /// <summary>
 /// The monsters /spawn_mob can create: MonsterVarieties rows from the extracted tables
 /// (the MonsterVarieties client table), with each type's
-/// deserialized components from data/object-types.json (`python -I scripts/re/ot_components.py --all --json
+/// deserialized components from data/object-types.json (`python -I F:/LocalExile-RE-Database/scripts/re/ot_components.py --all --json
 /// data/object-types.json`). Without that file every variety is assumed to have the base Monster list, which is wrong
 /// for about half of them (StateMachine, DiesAfterTime …) and then the client shows "Buffer Underflow".
 /// Both files are game data: they stay in data/ and are loaded on first use.
@@ -69,7 +69,7 @@ public sealed class MonsterCatalog(string folder = "data")
 
     /// <summary>
     /// The variety's TakeHit clips: their indexes in its rig's animation list and their lengths
-    /// (data/monster-takehit.json, written by <c>python -I scripts/re/monster_takehit.py</c>). S→C 0x1b2 kind 0 plays
+    /// (data/monster-takehit.json, written by <c>python -I F:/LocalExile-RE-Database/scripts/re/monster_takehit.py</c>). S→C 0x1b2 kind 0 plays
     /// one of them on the Animated component and the clip's own SoundEvents play with it, when a hit passes
     /// <see cref="HitReaction"/>'s gates. Most varieties map one clip; a few map a pool (the .act's
     /// "flinch_small:max_duration=…, flinch_large:min_duration=…" or "flinch_01, flinch_02, flinch_03"), from which the

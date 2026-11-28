@@ -6,7 +6,7 @@ using GameServer.Core;
 /// <summary>
 /// Every area's area transitions: where they are (the client's generated layout, captured per (area, seed) by
 /// scripts/walkmaps, or the atlas's static placement for fixed layouts) and where each leads (the atlas: client.db's
-/// area_transition_* and area_topolog* tables, from scripts/re/atlas's data/area-transitions.json).
+/// area_transition_* and area_topolog* tables, from F:/LocalExile-RE-Database/scripts/re/atlas's data/area-transitions.json).
 /// Agents/docs/protocol/08-area-transitions.md §5, §6.
 /// </summary>
 public static class AreaTransitionCatalog
@@ -484,7 +484,7 @@ public static class AreaTransitionCatalog
         return type;
     }
 
-    // The object_types table (scripts/re/ot_components.py --all --json): each type's components and StateMachine defaults.
+    // The object_types table (F:/LocalExile-RE-Database/scripts/re/ot_components.py --all --json): each type's components and StateMachine defaults.
     static readonly Lazy<Dictionary<string, (List<string> Components, StateMachineData? StateMachine)>?> ObjectTypes = new(() =>
     {
         if (!ClientTables.Has("object_types")) return null;
@@ -510,12 +510,12 @@ public static class AreaTransitionCatalog
         Quests.ExitOf(fromArea, toArea) is { } rule ? Quests.Everything.SourceOf(rule) : null;
 
     /// <summary>Whether a scripts/walkmaps capture is read for an area the Gateway does not generate (on). A generated
-    /// layout never reads one (<see cref="For"/>); scripts/re/exits turns captures off so that its comparison with the
+    /// layout never reads one (<see cref="For"/>); F:/LocalExile-RE-Database/scripts/re/exits turns captures off so that its comparison with the
     /// model matching (<see cref="UseLayout"/> off) runs on the generated objects too.</summary>
     public static bool UseCaptures { get; set; } = true;
 
     /// <summary>Whether a generated layout's exits come from its graph nodes (§8, on), or from §7's model matching over
-    /// its objects (off: scripts/re/exits compares the two).</summary>
+    /// its objects (off: F:/LocalExile-RE-Database/scripts/re/exits compares the two).</summary>
     public static bool UseLayout { get; set; } = true;
 
     /// <summary>True once scripts/walkmaps saved this layout's tile objects.</summary>

@@ -3,7 +3,7 @@ using GameServer.Core;
 /// <summary>
 /// The client's passive skill graphs (the PSG files of the normal and Phrecia trees and the Atlas tree), as client.db's passive_graphs,
 /// passive_graph_nodes, passive_graph_groups, passive_graph_group_nodes and passive_graphs_info (data/
-/// passive-skill-graphs.json from scripts/re/passive-graphs).
+/// passive-skill-graphs.json from F:/LocalExile-RE-Database/scripts/re/passive-graphs).
 /// </summary>
 public static class PassiveGraphs
 {

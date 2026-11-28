@@ -2,7 +2,7 @@ using GameServer.Core;
 using GameServer.Core.Protocol.Instance;
 
 /// <summary>
-/// Reads of client.db's object_types rows (data/object-types.json from scripts/re/ot_components.py, one row per .ot
+/// Reads of client.db's object_types rows (data/object-types.json from F:/LocalExile-RE-Database/scripts/re/ot_components.py, one row per .ot
 /// type; a nested object is flattened into <c>&lt;field&gt;_&lt;key&gt;</c> columns: positioned_blocking, life_corpse_usable).
 /// </summary>
 public static class ObjectTypes

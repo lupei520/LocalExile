@@ -1,5 +1,5 @@
 // Generated from the client's UniqueStashLayout, Words and ItemVisualIdentity for the target 3.29.3b data.
-// Do not edit by hand; regenerate with scripts/re/unique_jewels.py.
+// Do not edit by hand; regenerate with F:/LocalExile-RE-Database/scripts/re/unique_jewels.py.
 
 /// <summary>The unique art of every unique jewel the stash layout lists, by name: the ItemVisualIdentity
 /// HASH16 the client draws for the item. A jewel whose name is missing has no art of its own.</summary>

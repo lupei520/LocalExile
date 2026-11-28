@@ -237,7 +237,7 @@ public sealed partial class Program
         double.TryParse(Environment.GetEnvironmentVariable("Game_WALK_SPEED"), System.Globalization.CultureInfo.InvariantCulture, out var s) ? s : 37;
 
     // Game_TRACE=move (or the older Game_MOVE_TRACE=1) logs "[move-trace] qpc=…" for the client's 0x24/0x25/0x191 as read
-    // and the server's 0x1ab/0x1b7/0x1ba as written, on the machine's QPC clock (scripts/re/frida/trace-movement.js uses
+    // and the server's 0x1ab/0x1b7/0x1ba as written, on the machine's QPC clock (F:/LocalExile-RE-Database/scripts/re/frida/trace-movement.js uses
     // the same clock).
     public static readonly bool MoveTrace = ServerTrace.Move;
 

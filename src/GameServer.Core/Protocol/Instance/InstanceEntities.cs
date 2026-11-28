@@ -751,7 +751,7 @@ public sealed record MonsterObject(int GridX, int GridY, uint Life, IReadOnlyLis
     /// where client A* favours 45-degree diagonals.</summary>
     public bool Blocking { get; init; } = true;
 
-    /// <summary>Deserialized components of `Metadata/Monsters/Monster` in read order (scripts/re/ot_components.py).</summary>
+    /// <summary>Deserialized components of `Metadata/Monsters/Monster` in read order (F:/LocalExile-RE-Database/scripts/re/ot_components.py).</summary>
     public static readonly string[] BaseComponents =
         ["Positioned", "Stats", "ObjectMagicProperties", "BaseEvents", "Pathfinding", "Buffs", "Life", "Animated",
          "Inventories", "Actor", "Monster"];
@@ -1126,7 +1126,7 @@ public sealed record BlockerObject(int GridX, int GridY, float Rotation, float S
 }
 
 /// <summary>A type's networked StateMachine data: the define_shared_state defaults in order and the number of
-/// define_shared_timer entries (scripts/re/ot_components.py "shared_states" / "shared_timers").</summary>
+/// define_shared_timer entries (F:/LocalExile-RE-Database/scripts/re/ot_components.py "shared_states" / "shared_timers").</summary>
 public sealed record StateMachineData(IReadOnlyList<int> SharedStates, int SharedTimers, IReadOnlyList<string>? Names = null)
 {
     public IReadOnlyList<int> SharedStates { get; init => field = Owned.List(value); } = Owned.List(SharedStates);

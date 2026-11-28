@@ -2,7 +2,7 @@ namespace GameServer.Gateway.Tests;
 
 public sealed class SparkLegsTests
 {
-    // Live 3.29.3b sparks (Frida 2026-10-31, scripts/re/frida/trace-spark-legs.js): the use sequence, the spark's index in
+    // Live 3.29.3b sparks (Frida 2026-10-31, F:/LocalExile-RE-Database/scripts/re/frida/trace-spark-legs.js): the use sequence, the spark's index in
     // its volley, its start and aim cells, and the target of each leg the client flew without touching terrain.
     [Theory]
     [InlineData(5310, 0, 1226, 395, 1242, 397, new[] { 1249, 398, 1269, 400, 1286, 405, 1306, 408, 1321, 423, 1323, 445 })]

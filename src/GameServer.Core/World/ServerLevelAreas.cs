@@ -4,7 +4,7 @@ namespace GameServer.Core.World;
 
 /// <summary>
 /// The areas the Gateway generates itself (its <c>ServerLevels</c>, Agents/docs/re/011-level-generation.md), from the
-/// level generator's gate (scripts/re/levelgen/gate-baseline.json): those whose seed-1 trace passes every check of the
+/// level generator's gate (F:/LocalExile-RE-Database/scripts/re/levelgen/gate-baseline.json): those whose seed-1 trace passes every check of the
 /// gate, and those whose seed 1 the client cannot generate either whose trace at another seed does; every logged load
 /// of the area must match too. Auth gives their new instances random seeds; every other area keeps seed 1, whose
 /// captures the Gateway has, or the seed it built in place of a seed 1 it cannot build (<see cref="SeedsInPlaceOfOne"/>).
@@ -13,7 +13,7 @@ namespace GameServer.Core.World;
 /// </summary>
 public static class ServerLevelAreas
 {
-    public const string BaselineFile = "scripts/re/levelgen/gate-baseline.json";
+    public const string BaselineFile = "F:/LocalExile-RE-Database/scripts/re/levelgen/gate-baseline.json";
 
     /// <summary>The supported areas of a gate baseline: each "capture &lt;area&gt;" (its seed-1 trace) whose tile hash,
     /// both grids, every draw the port makes, the doodads, the cell heights and the transitions match (a check without a

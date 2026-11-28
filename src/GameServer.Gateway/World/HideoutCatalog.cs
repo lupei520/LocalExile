@@ -4,7 +4,7 @@ using GameServer.Core;
 
 /// <summary>
 /// Hideouts (Agents/docs/protocol/21-hideouts.md): every Hideouts.dat row with its area and default decoration, from
-/// data/hideouts.json (scripts/re/atlas hideouts). A placed doodad's hash is an MtxTypeGameSpecific HASH32; the
+/// data/hideouts.json (F:/LocalExile-RE-Database/scripts/re/atlas hideouts). A placed doodad's hash is an MtxTypeGameSpecific HASH32; the
 /// HideoutDoodads row of that MtxTypeGameSpecific row gives its object type (InheritsFrom) and models
 /// (Variation_AOFiles, picked by the placement's variation). Every character has the <see cref="Default"/> hideout.
 /// </summary>
@@ -99,7 +99,7 @@ public static class HideoutCatalog
         return result;
     });
 
-    // client.db's hideout_layouts, hideout_doodads and hideout_collision_radii (data/hideouts.json from scripts/re/atlas).
+    // client.db's hideout_layouts, hideout_doodads and hideout_collision_radii (data/hideouts.json from F:/LocalExile-RE-Database/scripts/re/atlas).
     public static List<Hideout> Load()
     {
         if (ClientTables.TableOrNull("hideout_layouts") is not { } layouts) return [];

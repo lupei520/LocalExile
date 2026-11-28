@@ -5,7 +5,7 @@ namespace GameServer.Data.Ggpk;
 /// <summary>
 /// The two values the servers need from the client: the HNC mask from its executable, the same for every copy of the
 /// client and kept in client.db (the client_constants table, sql/updates/client/), and the root hash of the local <c>Content.ggpk</c>,
-/// in data/client-constants.json (never committed). Written by scripts/re/game-pack (extract-data.ps1). The root hash
+/// in data/client-constants.json (never committed). Written by F:/LocalExile-RE-Database/scripts/re/game-pack (extract-data.ps1). The root hash
 /// changes when the gateway list in the GGPK does, so <c>GameServer.Patch</c>'s tools update it, and live.ps1 refreshes
 /// it before each client start. Only the Patch server, which serves the client, reads it.
 /// </summary>

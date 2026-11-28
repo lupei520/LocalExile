@@ -269,7 +269,7 @@ public sealed record NpcObject(int GridX, int GridY, IReadOnlyList<string> Compo
     StateMachineData? StateMachine = null, byte TransitionState = 1, string? Model = null, float? Height = null)
 {
     public IReadOnlyList<string> Components { get; init => field = Owned.List(value); } = Owned.List(Components);
-    /// <summary>Deserialized components of <c>Metadata/NPC/NPC</c> in read order (scripts/re/ot_components.py).</summary>
+    /// <summary>Deserialized components of <c>Metadata/NPC/NPC</c> in read order (F:/LocalExile-RE-Database/scripts/re/ot_components.py).</summary>
     public static readonly string[] BaseComponents = ["Positioned", "Animated", "BaseEvents", "InteractionAction", "NPC", "MinimapIcon"];
 
     static readonly HashSet<string> Supported = [.. BaseComponents, "Transitionable", "StateMachine", "Stats", "Functions", "ControlZone"];

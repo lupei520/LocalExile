@@ -3,7 +3,7 @@ using System.IO.Compression;
 namespace GameServer.Data.Ggpk;
 
 /// <summary>
-/// The game files the servers read as they run, copied out of <c>Content.ggpk</c> by scripts/re/game-pack
+/// The game files the servers read as they run, copied out of <c>Content.ggpk</c> by F:/LocalExile-RE-Database/scripts/re/game-pack
 /// (scripts/dev/extract-data.ps1): every file of the types the level generator reads, whichever rooms and tiles a seed
 /// picks, its tables, and the passive graphs the Phrecia classes verify. A path of a packed type that is not in the pack
 /// does not exist in the game either (the generator asks for such files). Any other path throws: it was never copied, so

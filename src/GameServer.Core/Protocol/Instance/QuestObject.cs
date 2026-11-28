@@ -3,7 +3,7 @@ namespace GameServer.Core.Protocol.Instance;
 /// <summary>
 /// A quest object of a room or a tile that the server creates (the Gateway's quest engine, Agents/docs/protocol/12-quests.md
 /// §5): a seal, a lever, a door, a quest chest, an altar. Its components are its .ot chain's deserialized ones
-/// (data/object-types.json, scripts/re/ot_components.py: the first <c>read</c> of them, in order); this blob writes each the
+/// (data/object-types.json, F:/LocalExile-RE-Database/scripts/re/ot_components.py: the first <c>read</c> of them, in order); this blob writes each the
 /// way the objects already traced write it:
 /// <list type="bullet">
 /// <item>Positioned: x, y, rotation, u16, flags0 (0x04: a fixed height, i32 −z / 7.8125 and f32 z, as a tile record

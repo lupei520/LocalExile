@@ -39,7 +39,7 @@ public sealed record ItemMod(ModSection Section, ushort Hash, IReadOnlyList<int>
 /// An item as the client deserializes it (Agents/docs/protocol/05-inventories-and-ui.md §6). The type is a BaseItemTypes
 /// row: <see cref="TypeHash"/> is its HASH32 (MurmurHash2 of the Id, <see cref="InstanceEntities.ObjectTypeHash"/>),
 /// which the client looks up in Metadata/ItemTypeRegister; <see cref="Components"/> are the type's components from its
-/// .it chain (`scripts/re/ot_components.py --items`), in order. Each one reads its own data (vtable slot 5, +0x28).
+/// .it chain (`F:/LocalExile-RE-Database/scripts/re/ot_components.py --items`), in order. Each one reads its own data (vtable slot 5, +0x28).
 /// </summary>
 public sealed record Item(uint TypeHash, IReadOnlyList<string> Components, ushort VisualIdentity)
 {

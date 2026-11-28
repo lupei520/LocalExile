@@ -12,7 +12,7 @@ using GameServer.Core.Protocol.Instance;
 /// so arrival, swing range and contact agree with the client. The type word is taken as the 0x2bb type hash (the type's
 /// register key), which the client stores at that offset by the research branch's reading; the range is certain,
 /// the exact value is not yet
-/// confirmed live (scripts/re/frida/trace-movement.js prints each monster's seed words, range and multiplier).
+/// confirmed live (F:/LocalExile-RE-Database/scripts/re/frida/trace-movement.js prints each monster's seed words, range and multiplier).
 /// </summary>
 public static class MonsterSpeedRoll
 {

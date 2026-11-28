@@ -4,7 +4,7 @@ namespace GameServer.Data.Terrain.Generation;
 /// The Labyrinth's day layout, <c>0x1424e9d80</c> (built by <c>0x1424ec930(…, seed, difficulty, node)</c>; the server
 /// sends seed, node and difficulty in the area's extra data, <c>0x141ecdad0</c> flag 0x08): the day's LabyrinthSection
 /// per slot, their LabyrinthSectionLayout rows as nodes, the connections between them, and the secrets each node holds.
-/// Checked against the client's own layouts with <c>scripts/re/frida/lab-layout.py</c> (<c>lg.ps1 lablayout</c>).
+/// Checked against the client's own layouts with <c>F:/LocalExile-RE-Database/scripts/re/frida/lab-layout.py</c> (<c>lg.ps1 lablayout</c>).
 /// </summary>
 public sealed class LabyrinthLayout
 {

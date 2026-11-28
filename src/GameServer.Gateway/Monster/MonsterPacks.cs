@@ -845,7 +845,7 @@ public static class AreaPopulation
     {
         string walkability = Path.Combine(folder, "walkability");
         string capture = Path.Combine(walkability, $"{areaId}_seed{seed}.doodads.json");
-        if (RoomFits.Value is not { } rooms) { notes.Add("no room_point_* tables in client.db (scripts/re/atlas room-points, then client-sql.ps1 diff)"); return ([], [], []); }
+        if (RoomFits.Value is not { } rooms) { notes.Add("no room_point_* tables in client.db (F:/LocalExile-RE-Database/scripts/re/atlas room-points, then client-sql.ps1 diff)"); return ([], [], []); }
         if (!rooms.Areas.TryGetValue(areaId, out var candidates)) return ([], [], []);
         // Without a capture, an area the Gateway generates itself has the same doodads from the port (ServerLevels).
         var level = folder == "data" && (generated || !File.Exists(capture)) ? ServerLevels.For(areaId, seed) : null;
@@ -1023,7 +1023,7 @@ public static class AreaPopulation
     sealed record RoomIndex(Dictionary<string, List<string>> Areas, Dictionary<string, RoomData> Rooms);
 
     // client.db's room_point_areas, room_point_rooms, room_points and room_doodads (data/room-points.json from
-    // scripts/re/atlas room-points): the rooms with monster or start points per area.
+    // F:/LocalExile-RE-Database/scripts/re/atlas room-points): the rooms with monster or start points per area.
     static readonly Lazy<RoomIndex?> RoomFits = new(LoadRoomIndex);
 
     /// <summary>Reads the room index at startup: the first area populated reads it (0.23 s).</summary>

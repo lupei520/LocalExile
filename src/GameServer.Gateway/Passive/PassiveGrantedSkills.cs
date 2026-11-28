@@ -61,7 +61,7 @@ public sealed class PassiveGrantedSkills(SkillCatalog skills, string folder = "d
     // footstepright at 233 ms and footstepleft at 633 ms.
     // shortcut: the Templar's timing stands for every class, because only the Templar has a passive that grants a footstep
     // skill (the other rigs have 800-833 ms loops with other offsets); read the class rig's run_* footstep events
-    // (scripts/re/anim_contacts.py) when another class gets one.
+    // (F:/LocalExile-RE-Database/scripts/re/anim_contacts.py) when another class gets one.
     const double RunLoopSeconds = .8;
     static readonly double[] FootstepAt = [.233, .633];
 

@@ -30,7 +30,7 @@ public static class TourRecords
         }
         string head = Git("rev-parse --short HEAD");
         // Changes not committed yet (the Gateway runs what is in the working tree).
-        return Git("status --porcelain --untracked-files=no -- src scripts/re/levelgen").Length > 0 ? head + "+dirty" : head;
+        return Git("status --porcelain --untracked-files=no -- src F:/LocalExile-RE-Database/scripts/re/levelgen").Length > 0 ? head + "+dirty" : head;
     });
 
     /// <summary>Appends the record of one stop: <paramref name="outcome"/> is captured, not captured or client failed.</summary>

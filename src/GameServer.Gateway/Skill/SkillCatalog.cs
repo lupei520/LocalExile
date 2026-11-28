@@ -924,7 +924,7 @@ public sealed class SkillCatalog(string folder = "data", bool hardMode = false)
     });
 
     /// <summary>One clip of a projectile type's rig: its name, index in the rig's animation list (what 0x1b2 plays), length
-    /// and whether it plays once (client.db's projectile_clips, from scripts/re/projectile_clips.py); a flight clip also its
+    /// and whether it plays once (client.db's projectile_clips, from F:/LocalExile-RE-Database/scripts/re/projectile_clips.py); a flight clip also its
     /// first "contact" in ms (its length without one), by which the client times a spell mortar's landing.</summary>
     public sealed record ProjectileClip(string Name, uint Index, int Ms, bool Once, int? Contact = null)
     {
@@ -987,7 +987,7 @@ public sealed class SkillCatalog(string folder = "data", bool hardMode = false)
         public long SequentialDelay { get; init; }
     }
 
-    /// <summary>One clip of a monster's attack pool (client.db's monster_contact_clips, from scripts/re/monster_contacts.py): its name,
+    /// <summary>One clip of a monster's attack pool (client.db's monster_contact_clips, from F:/LocalExile-RE-Database/scripts/re/monster_contacts.py): its name,
     /// its index in the rig's animation list, its length, and its contact keyframe's time and position when it has one
     /// (the Sand Spitter's attack1: 375 of 1000 ms, 45.9 units behind the model and 71.6 up).</summary>
     public sealed record MonsterClipContact(string Animation, uint Index, int LengthMs, int? ContactMs, ContactPoint? Point)

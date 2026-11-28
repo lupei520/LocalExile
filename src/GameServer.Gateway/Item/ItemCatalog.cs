@@ -4,7 +4,7 @@ using GameServer.Core;
 
 /// <summary>
 /// Item types: BaseItemTypes rows from the extracted tables (Id, Name, HASH32, size, visual identity → ItemVisualIdentity
-/// HASH16), each type's components from data/item-types.json (`python -I scripts/re/ot_components.py --items --json
+/// HASH16), each type's components from data/item-types.json (`python -I F:/LocalExile-RE-Database/scripts/re/ot_components.py --items --json
 /// data/item-types.json`), flask charges from ComponentCharges and stack sizes from CurrencyItems. All game data: it stays in data/ and loads on first use.
 /// </summary>
 public sealed class ItemCatalog
@@ -712,7 +712,7 @@ public sealed class ItemCatalog
         var components = new Dictionary<string, IReadOnlyList<string>>();
         var itemTags = new Dictionary<string, IReadOnlyList<string>>();
         var questFlags = new Dictionary<string, QuestItemFlags>();
-        // client.db's item_types (data/item-types.json from scripts/re/ot_components.py --items).
+        // client.db's item_types (data/item-types.json from F:/LocalExile-RE-Database/scripts/re/ot_components.py --items).
         if (ClientTables.TableOrNull("item_types") is not { } itemTypes) return ([], "the item_types table is missing from client.db");
         foreach (var t in itemTypes)
         {

@@ -95,7 +95,7 @@ public static partial class Game
     }
 
     // Game_TRACE=sync: where the server has the player and the monsters now, on the QPC clock of
-    // scripts/re/frida/trace-sync.js. scripts/re/sync_report.py compares the two.
+    // F:/LocalExile-RE-Database/scripts/re/frida/trace-sync.js. F:/LocalExile-RE-Database/scripts/re/sync_report.py compares the two.
     public static void TraceSync(ClientState conn)
     {
         if (!conn.PlayerSent) return;
@@ -351,7 +351,7 @@ public static partial class Game
     // ticks: its accumulator (+0x244) gains the frame's length (33 ms as float seconds, nothing rounded) and steps while
     // it holds a step time, each step checked against the other objects' current cells (0x141e4b3a0 reads +0x294/+0x298),
     // so a walker ticked earlier in the frame is seen where this frame's steps put it and a later one where the frame
-    // before left it (live 2026-11-03, scripts/re/frida/trace-lockstep-tick.js; 07 §5). The frame a step falls in is the
+    // before left it (live 2026-11-03, F:/LocalExile-RE-Database/scripts/re/frida/trace-lockstep-tick.js; 07 §5). The frame a step falls in is the
     // one the walk's times give (the
     // accumulator carries the remainder between steps and segments, and a new order mid-step keeps the step's fraction:
     // 0x141e50880 rescales it by the new step time), so the same steps are taken here, grouped by frame and ordered by
@@ -412,7 +412,7 @@ public static partial class Game
                 if (conn.CorpseClears(id, start)) bodies.Remove(id);
             }
             // Game_TRACE=sync: every walker's cell after the frame, with how far it is into its step and the step's length,
-            // on the QPC clock of scripts/re/frida/trace-sync.js.
+            // on the QPC clock of F:/LocalExile-RE-Database/scripts/re/frida/trace-sync.js.
             if (ServerTrace.Sync)
             {
                 var line = new System.Text.StringBuilder();

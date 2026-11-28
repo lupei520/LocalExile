@@ -29,8 +29,8 @@ public enum EmergeKind
 /// shorter), or a lurking one is hit, they rise: the Emerge action (S→C 0x1ab, the .act's Emerge clip),
 /// Transitionable → 2 (0x2bc; on_transition runs EnableTargetable) and 0x1ac, which lets the clip play; until it has
 /// played they are busy, so the AI neither moves them nor attacks with them. Data: client.db's object_types
-/// (<c>basic_actions</c>, <c>client_transitionable_*</c>, <c>client_targetable</c>: scripts/re/ot_components.py),
-/// monster_takehit (<c>emerge_*</c>: the clip's length, scripts/re/monster_takehit.py) and ActionTypes.
+/// (<c>basic_actions</c>, <c>client_transitionable_*</c>, <c>client_targetable</c>: F:/LocalExile-RE-Database/scripts/re/ot_components.py),
+/// monster_takehit (<c>emerge_*</c>: the clip's length, F:/LocalExile-RE-Database/scripts/re/monster_takehit.py) and ActionTypes.
 /// </summary>
 public sealed class MonsterEmerge(string folder = "data")
 {

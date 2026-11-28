@@ -1374,7 +1374,7 @@ public static class LabyrinthTrials
         return w.U8(0).ToArray();                                       // tasks
     }
 
-    /// <summary>The components each type's 0x2bb blob reads, in its order (scripts/re/ot_components.py; BaseEvents reads
+    /// <summary>The components each type's 0x2bb blob reads, in its order (F:/LocalExile-RE-Database/scripts/re/ot_components.py; BaseEvents reads
     /// nothing but counts for the 0x2bc component index).</summary>
     static readonly Dictionary<string, string[]> Components = new(StringComparer.Ordinal)
     {
