@@ -17,14 +17,14 @@ Items keep the Roadmap's priority groups, and are in rough priority order within
 - **Aura caster art:** confirm the received buff's top-left icon live; radius-scaled aura rings need their radius.
 - **Spark start cell:** the server flies each spark on the client's wander but from the server's walk position, so a
   drawn spark can still hit with no damage.
-  Start: trace the client's start cell and each leg's start time per frame (`scripts/re/frida/trace-spark-legs.js`)
+  Start: trace the client's start cell and each leg's start time per frame (`F:/LocalExile-RE-Database/scripts/re/frida/trace-spark-legs.js`)
   next to the server's `spark seq=` lines, then start the server's legs from the same cell and frame.
   Done when: every drawn spark hit deals damage once, and no damage lands without one.
 - **Spectral Throw hit timing:** hits can land before or after the drawn weapon reaches a monster, most on the return
   toward monsters walking at the thrower ([11](../docs/protocol/11-skills.md) §10).
-  Start: trace the client's weapon (`scripts/re/frida/trace-projectile-path.js`) next to the server's hit lines on one
+  Start: trace the client's weapon (`F:/LocalExile-RE-Database/scripts/re/frida/trace-projectile-path.js`) next to the server's hit lines on one
   clock, with pauses and default attacks between throws; then read every class and stance's Melee views from the ACT
-  and .ao in `scripts/re/anim_contacts.py` instead of `SpectralThrowRelease`'s table.
+  and .ao in `F:/LocalExile-RE-Database/scripts/re/anim_contacts.py` instead of `SpectralThrowRelease`'s table.
   Done when: each hit lands as the drawn weapon reaches the monster, out and back, for every class and weapon.
 - Verify transfigured Ice Nova repeats when the area expands from Frostbolts.
 - **Cyclone's area:** check the `/set_aoe` radius live.

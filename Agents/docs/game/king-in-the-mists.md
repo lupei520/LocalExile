@@ -376,7 +376,7 @@ official trigger is not fully settled.
 ### Evidence and method
 
 - Official Steam client `PathOfExileSteam.exe`, **3.29.3b / build 321328** (the same build as `Client/Game.exe`).
-- Frida hooks loaded through `scripts/re/frida/run.py`: `trace-actions.js` (every `0x1ab` action: actor, skill id,
+- Frida hooks loaded through `F:/LocalExile-RE-Database/scripts/re/frida/run.py`: `trace-actions.js` (every `0x1ab` action: actor, skill id,
   sequence, target), `trace-skills.js` (ActiveSkillManager additions and skill names), `trace-enter-area.js` (area
   milestones/CreateObject types) and `trace-projectile-create.js` (client/server CreateObject types and projectile
   creation). The scripts were combined into one Frida script because `run.py` loads each file as a separate script, so

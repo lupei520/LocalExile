@@ -34,7 +34,7 @@ offline exit audit ([08](../../protocol/08-area-transitions.md) §8) lists both 
 seeds; without `--quests` (no quest tables) both are dropped as arrival points:
 
 ```powershell
-dotnet run --project scripts/re/exits -c Release -- "^1_3_1[78]" --quests
+dotnet run --project F:/LocalExile-RE-Database/scripts/re/exits -c Release -- "^1_3_1[78]" --quests
 ```
 
 The sections after this one are the research done before the act was built: their "Risks" are what was expected then.

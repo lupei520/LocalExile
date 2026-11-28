@@ -100,7 +100,7 @@ byte for byte identically:
 | Ordinary | 78075 | 797 | 2987 | 3359 | 23 | `82D82CD3CD2DAD81606AF0DA9D18FCD53B2E92CF006550947D65A4F7E102DC32` |
 | Phrecia | 76109 | 763 | 2928 | 3284 | 21 | `9A6D43A997BE44B53FC13FB6CED2E9F935AA11F8E4C4940CE8ECF9300A2FC1BC` |
 
-`GameServer.Data.PassiveSkillGraph` reads and writes the full structure. `scripts/re/passive-graphs` verifies
+`GameServer.Data.PassiveSkillGraph` reads and writes the full structure. `F:/LocalExile-RE-Database/scripts/re/passive-graphs` verifies
 lossless round trips and produces `data/passive-skill-graphs.json` with sorted, undirected adjacency, source paths,
 hashes and revision. The ordinary and Phrecia starts share IDs (for example Slayer/Aristocrat 33795), but their
 outgoing edges differ. Family is therefore required when interpreting those IDs.

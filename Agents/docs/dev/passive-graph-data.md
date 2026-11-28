@@ -19,7 +19,7 @@ Production paths remain relative to the repository root.
 ```powershell
 .\scripts\dev\extract-data.ps1 -Only passive-graphs
 # Equivalent tool invocation, after the tables have been extracted:
-dotnet run --project scripts/re/passive-graphs -- Client/Content.ggpk data/passive-skill-graphs.json
+dotnet run --project F:/LocalExile-RE-Database/scripts/re/passive-graphs -- Client/Content.ggpk data/passive-skill-graphs.json
 ```
 
 The `passive-graphs` manifest entry is version 7 and depends on `tables`.

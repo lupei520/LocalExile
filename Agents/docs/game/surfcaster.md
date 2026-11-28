@@ -50,7 +50,7 @@ Three legal eight-point builds cover all 18 non-start nodes:
   skill's chance show 100% where the base chance is not 0, and stay 0 for a 0% base.
   Native: `virtual_always_crit` (key 0x2549, calculator `0x1427625b0`) is `always_crit`, Pressure Points, this stat with
   `main_hand_weapon_type` 15, or the non-channelling attack flag.
-  `scripts/re/statkeys.py` places that read in `~0x142762110`, but that function is the `virtual_global_cannot_crit`
+  `F:/LocalExile-RE-Database/scripts/re/statkeys.py` places that read in `~0x142762110`, but that function is the `virtual_global_cannot_crit`
   (0xb34) calculator before it.
   Bow shots resolve at projectile contact like other projectiles, so they reach `RollCriticalStrike` and the ailment
   consumers too; Baited Breath never applies to them only because a bow and a rod cannot be held together.

@@ -1,7 +1,7 @@
 # 06 — Debugging log (2026-10-16, 2026-10-17)
 
 Every live run against the patched 3.29.3b client, in order. Shows what was sent, what happened, how the cause was found
-and what changed. Times are local. Logs: `Tools/re/out/live-{auth,gateway,patch}.log` and the client's own
+and what changed. Times are local. Logs: `F:/LocalExile-RE-Database/Tools/re/out/live-{auth,gateway,patch}.log` and the client's own
 `Client/logs/Client.txt`.
 
 ## Earlier session (summarized)

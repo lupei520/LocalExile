@@ -152,8 +152,8 @@ Four/five words have three/two no-input rounds; seven words have seven input rou
 Zero-padding any of these to eight words changes initialization. The native state has a transition counter at `+0`,
 with core words at `+4/+8/+c/+10`.
 The shipped transition is reproduced in
-[the offline reference](../../../../scripts/re/projectiles/native_projectile_rng.py), reusing the checked
-transition/bounded sampler from [the terminal reference](../../../../scripts/re/projectiles/native_tornado_rng.py).
+[the offline reference](../../../../F:/LocalExile-RE-Database/scripts/re/projectiles/native_projectile_rng.py), reusing the checked
+transition/bounded sampler from [the terminal reference](../../../../F:/LocalExile-RE-Database/scripts/re/projectiles/native_tornado_rng.py).
 It resembles TinyMT32 but differs from its standard recurrence; a standard library is not a substitute.
 
 Float distribution constructor `0x1404cd340` and sampler `0x1404ce3f0` calculate, for normal supported ranges:

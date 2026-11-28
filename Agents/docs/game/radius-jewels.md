@@ -447,7 +447,7 @@ per-node effect.
 The affected skills and effects are listed in the generated table and in `unique-jewels.md`. They include projectile
 count, area of effect, damage, conversion, cooldown, charge/ailment behavior and minion behavior.
 
-All 33 items are now generated from Path of Building by `scripts/re/threshold_jewels.py` into
+All 33 items are now generated from Path of Building by `F:/LocalExile-RE-Database/scripts/re/threshold_jewels.py` into
 `ThresholdJewelCatalogue.cs` (`/radius_jewel <name>`; `Combat Focus Cobalt` selects the base). The item carries the
 client's local `local_unique_jewel_..._with_40_<attribute>_in_radius` mods, so the **client** applies the threshold
 effect when the attribute total in radius reaches 40; the unconditional global mods (for example

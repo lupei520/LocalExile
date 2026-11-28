@@ -104,7 +104,7 @@ Part of [Status](../Status.md); what to build next in this area is in
   and decanter).
   The Library's candle opens the hidden door for the instance only.
   The two exits the layout disables and a quest gates (The Upper Sceptre of God → The Aqueduct, The Library → The
-  Archives) are created (`scripts/re/exits --quests`: `gated` at seed 1 and three other seeds).
+  Archives) are created (`F:/LocalExile-RE-Database/scripts/re/exits --quests`: `gated` at seed 1 and three other seeds).
   Every quest object, chest and NPC the rules name is placed at seed 1.
   Helena's rescue uses her visible state 2 on the kill and on re-entry; Act 2 town Helena is gated on
   `a2q6-HelenaInTown` (with town-entry recovery for older saves) so Greust offers his reward.
@@ -169,7 +169,7 @@ Part of [Status](../Status.md); what to build next in this area is in
   Karui Shores' shore entrance. Every act
   7–10 quest done with every act 7–10 flag of `EpilogueAtlasDemo`, 24 quest passive points and 20 refund points.
   The exits the layouts disable and a quest gates (The Ashen Fields' way north, The Harbour Bridge's into Act 9, Sin's
-  portal home) are created (`scripts/re/exits --quests`: `gated` at seed 1 and three other seeds); burnt Oriath's
+  portal home) are created (`F:/LocalExile-RE-Database/scripts/re/exits --quests`: `gated` at seed 1 and three other seeds); burnt Oriath's
   exits keep Act 10's destinations where Act 5's rules name Act 5's (`AreaTransitionCatalog.SameAct`). Before Kitava
   the Epilogue stays shut (`EndGameAvailable` is sent only in a hideout and the maps until earned:
   `Quests.EndgameOnly`). Every quest object, chest and NPC the rules name is placed at seed 1 but The Crossroads'

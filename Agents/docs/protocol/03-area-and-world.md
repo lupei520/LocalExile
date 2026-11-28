@@ -141,8 +141,8 @@ Positions are in grid units of the area's terrain grid. The log line "Static Wal
 `+0x50` returns `{i32 w, i32 h, vector a, vector b}`). For Lioneye's Watch (1_1_town, seed 1) the grid is **690 × 414**
 (30 × 18 tiles of 23).
 
-`scripts/re/frida/dump-walkability.js` hooks `0x1410e00bd` (right after that call) and writes both vectors (1 byte per
-cell) to `Tools/re/out/walk-{a,b}.bin`. Layer **a** is a distance-from-edge field: 5 inside (13 039 cells, bbox x 124–387,
+`F:/LocalExile-RE-Database/scripts/re/frida/dump-walkability.js` hooks `0x1410e00bd` (right after that call) and writes both vectors (1 byte per
+cell) to `F:/LocalExile-RE-Database/Tools/re/out/walk-{a,b}.bin`. Layer **a** is a distance-from-edge field: 5 inside (13 039 cells, bbox x 124–387,
 y 121–309), falling to 1 at the boundary, 0 = blocked. The client walks on 2 and 3; the movement estimator treats ≥ 2 as
 walkable ([07](07-latency-visibility-movement.md) §5). Layer b is mostly 5 outside the town (probably a different mask, unused).
 Picture: [../re/evidence/1_1_town-walkability.png](../re/evidence/1_1_town-walkability.png).
@@ -297,3 +297,37 @@ A unique box (live 2026-11-18, Strange Barrel and Redblade Cache) is its base st
 UniqueChests row's `AOFile` as the Animated model, its Words row's HASH32 as the name (flags bit 8, as a unique item),
 and its UniqueChests mods in the explicit list: the nameplate shows the name in unique colour and the mod lines. A currency used on it is C→S 0x74 ([13](13-items.md)).
 Not verified live: whether the box plays its opening (`.ao` animation `open`), and what `started` does.
+
+## The create blob's base-data entries
+
+A `0x2bb` create blob starts with two bytes — the object flags, then **the number of base-data entries** — and the entries
+follow, before the components. Each entry is:
+
+| Field | Size | Meaning |
+|---|---|---|
+| name hash | u32 | MurmurHash2 over the name's UTF-16LE, seed 0 (`0x1406db8f0`) |
+| flags | u8 | bit0 "locked"; write 0 |
+| value count | u8 | 0 removes the variable from the object |
+| type | u8 | only present when the count is not 0 |
+| values | — | type 1: u32 entity ids; 7 and 11: strings; 8: float bits as u32; 9: i32; 10: bool. Types 0 and 2–6 and 12 read nothing, so they remove the entry |
+
+The reader is `0x141dedf80` with `0x141dfe5a0` and the type table `0x1435a21b0`. A GEAL script reaches these as
+`this.<name>`, and an absent one is what produces `Expression passed to function gave an empty result, expected a number
+type` at creation. Known name hashes: `epk_var` `0x4CF2D171`, `upgrade_type` `0xFB76BF04`, `map_device_index`
+`0xA354B023`. `[read-in-disassembler]`
+
+## The `InteractionAction` component
+
+One byte of flags, then an optional tagged reference:
+
+| Bit | Stored at | Meaning |
+|---|---|---|
+| 0 | `+80` | interaction enabled; 0 makes the arrival-side interaction refuse (the click still works — nothing on the click path reads it) |
+| 1 | `+81` | show a message when the interaction is disabled |
+| 2 | `+84`/`+88`/`+92` | the rest is present: a u8; when not 0 it is followed by a u16 |
+
+The u16 is **not** an action id: it is a tagged reference to the text shown when the interaction is refused — tag 0 a
+`Data/BackendErrors.dat` row (1-based, value ≤ 722), tag 1 (sign bit set) a row of a second string table, tag 2 the
+unpacking of a value above 722 as `value - 723`. With bit 2 clear the value falls back to the type's own default at
+`*(this + 24) + 424` (`+428` the tag, `+432` whether it has one), which is where a type's `error_string` key lands.
+Reader `0x141e218a0`, writer `0x141e21730`, factory `0x141e20040`. `[read-in-disassembler]`

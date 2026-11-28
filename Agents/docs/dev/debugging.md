@@ -8,7 +8,7 @@ The setup and the log files themselves are in [GettingStarted](../../GettingStar
 `scripts/dev/live.ps1` redirects each server's console to `logs\live-<server>.log` (stdout) and `.err` (stderr).
 
 - **Timestamps.** Every line starts with the local time, `HH:mm:ss.fff`, the same clock as the client's
-  `Client\logs\LatestClient.txt` and `scripts/re/frida/trace-crash.js`, so the three line up. `Game_LOG_TIMESTAMPS=0`
+  `Client\logs\LatestClient.txt` and `F:/LocalExile-RE-Database/scripts/re/frida/trace-crash.js`, so the three line up. `Game_LOG_TIMESTAMPS=0`
   turns the prefix off. Code: `ServerLog.Install` (`GameServer.Core/Diagnostics/ServerLog.cs`), called at startup by
   every server (Auth when it starts serving, Patch after its command-line GGPK tools).
 - **Errors.** An unexpected exception is written whole, with its stack trace and inner exceptions
@@ -53,8 +53,8 @@ faulted one attack later), and the server only sees the disconnect, so these are
 
 | Category | Lines |
 |---|---|
-| `sync` | `[sync] qpc=…`: the server's cell for the player and every monster, every 50 ms, compared with the client's by `scripts/re/sync_report.py` ([07](../protocol/07-latency-visibility-movement.md) §5) |
-| `move` | `[move-trace] qpc=…` for C→S 0x24/0x25/0x190/0x191 as read and S→C 0x1ab/0x1b7/0x1ba as written, on the QPC clock of `scripts/re/frida/trace-movement.js` ([07](../protocol/07-latency-visibility-movement.md)); `Game_MOVE_TRACE=1` still works |
+| `sync` | `[sync] qpc=…`: the server's cell for the player and every monster, every 50 ms, compared with the client's by `F:/LocalExile-RE-Database/scripts/re/sync_report.py` ([07](../protocol/07-latency-visibility-movement.md) §5) |
+| `move` | `[move-trace] qpc=…` for C→S 0x24/0x25/0x190/0x191 as read and S→C 0x1ab/0x1b7/0x1ba as written, on the QPC clock of `F:/LocalExile-RE-Database/scripts/re/frida/trace-movement.js` ([07](../protocol/07-latency-visibility-movement.md)); `Game_MOVE_TRACE=1` still works |
 | `lag` | the lag probe, one set of lines per connection every ten seconds (below) |
 | `latency` | a `[latency]` summary every interval instead of only slow ones ([07](../protocol/07-latency-visibility-movement.md)); `Game_LATENCY_METRICS=1` still works |
 | `ticks` | every 50th 0x1b tick with its bytes |
@@ -87,8 +87,8 @@ Set it in the PowerShell session before `live.ps1`, for example `$env:Game_TRACE
 1. Read the end of `logs\live-gateway.log`: the `DISCONNECT` line and the `last … packet(s)` block before it, and the
    matching `logs\packets\` file.
 2. Compare the times with `Client\logs\LatestClient.txt`.
-3. For the faulting instruction, attach `scripts/re/frida/trace-crash.js` before reproducing it:
-   `python scripts/re/frida/run.py Game.patched.exe scripts/re/frida/trace-crash.js --log logs/client-crash.jsonl`.
+3. For the faulting instruction, attach `F:/LocalExile-RE-Database/scripts/re/frida/trace-crash.js` before reproducing it:
+   `python F:/LocalExile-RE-Database/scripts/re/frida/run.py Game.patched.exe F:/LocalExile-RE-Database/scripts/re/frida/trace-crash.js --log logs/client-crash.jsonl`.
    Each native exception is sent with the time, the faulting address as a Ghidra VA, the memory access, the registers,
    a backtrace and the ids of the last 64 S→C messages a handler group accepted in `0x1429a7660`
    ([02](../protocol/02-instance-connection.md) §5), without the 0x1c tick answers and 0x2b7 frame ends. That the call's

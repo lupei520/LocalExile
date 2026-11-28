@@ -3,16 +3,16 @@
 ## Setup (verified)
 
 - REA `6.4.0` (`rea` on PATH), registered with opencode (`mcp.rea` in `~/.config/opencode/opencode.jsonc`).
-- Provider: Ghidra `12.1.4` (Windows x64 P0, read-only) at
-  `Tools/ghidra_12.1.4_PUBLIC_20260921/ghidra_12.1.4_PUBLIC`.
-- JDK 21 (Microsoft OpenJDK `21.0.12.1`, 64-bit) at `Tools/jdk-21`.
+- Provider: Ghidra `12.2` (Windows x64, read-only) at
+  `F:/LocalExile-RE-Database/Tools/ghidra/ghidra_12.2_PUBLIC`.
+- JDK 25 (64-bit) at `F:/LocalExile-RE-Database/Tools/jdk25`.
 - `rea doctor --provider ghidra` → healthy (platform win32, arch x64, native decompiler `win_x86_64`, JDK ok).
 
 Provider environment used for CLI/MCP:
 
 ```
-GHIDRA_INSTALL_DIR=<repo>\Tools\ghidra_12.1.4_PUBLIC_20260921\ghidra_12.1.4_PUBLIC
-JAVA_HOME=<repo>\Tools\jdk-21
+        "GHIDRA_INSTALL_DIR": "F:\\LocalExile-RE-Database\\Tools\\ghidra\\ghidra_12.2_PUBLIC",
+        "JAVA_HOME": "F:\\LocalExile-RE-Database\\Tools\\jdk25",
 REA_ANALYSIS_PROVIDER=ghidra
 REA_GHIDRA_STARTUP_TIMEOUT_MS=<ms>   # raise for large targets
 ```
@@ -27,8 +27,8 @@ REA_GHIDRA_STARTUP_TIMEOUT_MS=<ms>   # raise for large targets
 Command that worked:
 
 ```powershell
-$env:GHIDRA_INSTALL_DIR = "...\ghidra_12.1.4_PUBLIC_20260921\ghidra_12.1.4_PUBLIC"
-$env:JAVA_HOME = "...\Tools\jdk-21"
+$env:GHIDRA_INSTALL_DIR = "...\ghidra\ghidra_12.2_PUBLIC"
+$env:JAVA_HOME = "...\F:/LocalExile-RE-Database/Tools/jdk25"
 $env:REA_ANALYSIS_PROVIDER = "ghidra"
 rea analyze "Client\PackCheck.exe" --provider ghidra --format json
 ```

@@ -6,7 +6,7 @@ how the player chooses a major and a minor god, how the choice is shown, and wha
 
 Sources: the client tables (PantheonPanelLayout, PantheonSouls, NPCTalk, QuestFlags, ClientStrings, Stats), RePoE 3.29.3.3
 stat translations, the wiki (Fandom mirror, Pantheon page, 2026-10-30), and the client (`Client/Game.exe`,
-`scripts/re/xr.py`, `dis.py`, the C→S list in [c2s.md](../../protocol/c2s.md)). Played live once, before the game moved
+`F:/LocalExile-RE-Database/scripts/re/xr.py`, `dis.py`, the C→S list in [c2s.md](../../protocol/c2s.md)). Played live once, before the game moved
 into modules (§7); the panel's display of the choice is not checked yet.
 
 ## 1. The tables

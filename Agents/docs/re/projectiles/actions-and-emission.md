@@ -131,7 +131,7 @@ Fire Wall/Kinetic Wall cache inheritance does not imply ordinary-client native d
 
 The [Tornado Shot RNG case study](tornado-geometry.md)
 records the allocator and a reconstructed eight-word terminal initializer, with an
-[offline reference](../../../../scripts/re/projectiles/native_tornado_rng.py).
+[offline reference](../../../../F:/LocalExile-RE-Database/scripts/re/projectiles/native_tornado_rng.py).
 The [shared random-input chapter](random-inputs.md) reconstructs the separate four-/five-/seven-word initializers,
 object-seed hash, batch variance, randomized layout and motion-speed contexts.
 That terminal context cannot substitute for them. Remaining initialization sites, skipped draws and stage

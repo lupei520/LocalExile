@@ -286,7 +286,7 @@ Differences between the model's timings and the client's own, worth checking whe
   `GrantedEffectStatSets(PerLevel)`, `Stats`, `Mods`, `BuffDefinitions`, `Projectiles`, `MonsterTypes`,
   `DefaultMonsterStats`, `MonsterMapBossDifficulty`, `MonsterMapDifficulty`, `MultiPartAchievements`,
   `object_types`);
-- metadata and rig: `Client/Content.ggpk` via `scripts/re/ggdump` — the Shaper's `.ot`, `.ao`, `.act`, `.epk` and
+- metadata and rig: `Client/Content.ggpk` via `F:/LocalExile-RE-Database/scripts/re/ggdump` — the Shaper's `.ot`, `.ao`, `.act`, `.epk` and
   `Art/Models/Monsters/TheShaper/TheShaperBody/rig.amd`;
 - the full dumps (kit tables, animation pools, the archive inventory, every Shaper path in the archive) are in the
   preparation bundle under `artifacts/shaper/` (`kit.md`, `assets.md`, `anim-rig.md`, `archive.md`,
@@ -295,17 +295,17 @@ Differences between the model's timings and the client's own, worth checking whe
 
   ```bash
   # the whole index (1,245,702 paths)
-  ./scripts/re/ggdump/bin/Debug/net10.0/GgDump.exe "Client/Content.ggpk" artifacts/shaper plan
+  ./F:/LocalExile-RE-Database/scripts/re/ggdump/bin/Debug/net10.0/GgDump.exe "Client/Content.ggpk" artifacts/shaper plan
   # the Shaper's metadata, effect packs and animation pools
-  ./scripts/re/ggdump/bin/Debug/net10.0/GgDump.exe "Client/Content.ggpk" artifacts/shaper/ggpk extract \
+  ./F:/LocalExile-RE-Database/scripts/re/ggdump/bin/Debug/net10.0/GgDump.exe "Client/Content.ggpk" artifacts/shaper/ggpk extract \
     "^metadata/(monsters/atlasbosses/theshaper|effects/spells/monsters_effects/atlasofworldsbosses/theshaper)" \
     "\.(dds|png|bmp|ogg|tga)$" 1
   # the rig (the clip lengths and contact keyframes)
-  ./scripts/re/ggdump/bin/Debug/net10.0/GgDump.exe "Client/Content.ggpk" artifacts/shaper/ggpk extract \
+  ./F:/LocalExile-RE-Database/scripts/re/ggdump/bin/Debug/net10.0/GgDump.exe "Client/Content.ggpk" artifacts/shaper/ggpk extract \
     "^art/models/monsters/theshaper/" "\.(smd|sm|dds|ast)$" 1
   ```
 
-  The extracted tree belongs in the repo's GGPK cache (`Tools/re/out/ot/`, path "/" → "_"), where
-  `scripts/re/ot_components.py` (`read_text`, `amd_animations`) reads it.
+  The extracted tree belongs in the repo's GGPK cache (`F:/LocalExile-RE-Database/Tools/re/out/ot/`, path "/" → "_"), where
+  `F:/LocalExile-RE-Database/scripts/re/ot_components.py` (`read_text`, `amd_animations`) reads it.
 - the code: `Modules/Core/Game/Monster/ShaperFight.cs`, `AtlasBossFight.cs`, `AtlasBosses.cs`,
   `src/GameServer.Gateway/World/MapBossFights.cs`; the live harness is `scripts/dev/boss_test.py --boss shaper`.

@@ -36,7 +36,7 @@ The objects are `server_only` (BaseEvents): the client creates none of them, so 
 
 ## The objects
 
-Each type's 0x2bb blob follows its own component order (`scripts/re/ot_components.py`); BaseEvents reads nothing
+Each type's 0x2bb blob follows its own component order (`F:/LocalExile-RE-Database/scripts/re/ot_components.py`); BaseEvents reads nothing
 but counts for the 0x2bc component index.
 
 | Type | Components read | Transitionable index |

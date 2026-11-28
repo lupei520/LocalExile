@@ -202,7 +202,7 @@ The complete suites ran in a clean public-data checkout with freshly extracted c
 That checkout has no recorded walk maps; the optional real-capture quest check is outside this verification.
 
 The real 3.29.3b client passed eleven smoke checks on a new synthetic Duelist, choosing ordinary Slayer.
-The read-only `scripts/re/frida/trace-ascendancies.js` observed the client's applied tree and counters.
+The read-only `F:/LocalExile-RE-Database/scripts/re/frida/trace-ascendancies.js` observed the client's applied tree and counters.
 The ordinary graph stayed `Default`, with class byte 4 before selection and 68 afterward.
 Ordinary node 39725 survived selection; ascendancy node 61393 used one of two separately earned points.
 Repeating the normal-tier award retained two earned points.

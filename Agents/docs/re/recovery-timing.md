@@ -9,7 +9,7 @@ official server's cadence. The probe below does not measure HUD animation.
 Start the client only through `scripts/dev/live.ps1`, with one client running. From the repository root:
 
 ```powershell
-.venv/Scripts/python.exe scripts/re/frida/run.py Game.patched.exe --seconds 120 --log logs/recovery.jsonl scripts/re/frida/trace-recovery.js
+.venv/Scripts/python.exe F:/LocalExile-RE-Database/scripts/re/frida/run.py Game.patched.exe --seconds 120 --log logs/recovery.jsonl F:/LocalExile-RE-Database/scripts/re/frida/trace-recovery.js
 ```
 
 Frida is required in that Python environment. The probe is standalone (do not prepend `common.js`), checks the

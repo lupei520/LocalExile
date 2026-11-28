@@ -122,7 +122,7 @@ Full classification, mechanics, radius/ring model and reuse notes:
   the `passive jewel stats` melee value 129 -> 137 (+8 = 40 Dex+Int in radius / 5) while Brute Force was in the
   inventory; restoring Brute Force returned it to 127. Pitch Darkness and Sudden Ignition are created as global item
   sources; their Fire Damage stats apply, and Sudden Ignition's corpse-destruction stat is currently unread. The 33
-  threshold items are generated from PoB by `scripts/re/threshold_jewels.py`; `ThresholdJewels` sums every ordinary
+  threshold items are generated from PoB by `F:/LocalExile-RE-Database/scripts/re/threshold_jewels.py`; `ThresholdJewels` sums every ordinary
   passive in radius and adds the mapped stats when the attribute total is met. Live: `Combat Focus Cobalt` in socket
   36634 logged `elemental_hit_cannot_roll_fire_damage 1` (60 Int); `Collateral Damage` in socket 60735 logged
   `galvanic_arrow_area_damage_+% 50` and `shrapnel_shot_radius_+% 25` (60 Dex); `Spirited Response` in a spare socket

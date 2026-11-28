@@ -85,7 +85,7 @@ both the buff duration and the protection deadline. The tattoo/jewel limits in `
 ### Unique catalogue and weights
 
 The full unique-item catalogue is `unique_items` (with `unique_item_mods`, `unique_item_ranges` and the roll groups) with
-1,304 rows from PoB's Export/Uniques files (`scripts/re/unique_items.py` writes the ones world.db does not have as a
+1,304 rows from PoB's Export/Uniques files (`F:/LocalExile-RE-Database/scripts/re/unique_items.py` writes the ones world.db does not have as a
 pending update, and lists those whose export differs); a unique's key is its name and base type, because a few names have
 several bases. Some rows are corrections of the
 export (Mageblood, Crown of Eyes and the other 3.29 definitions), so a row is never replaced from PoB wholesale.
@@ -108,7 +108,7 @@ The catalogue rows marked done are world.db tables; the rest are candidates, wit
 
 | Candidate | Where | State | Why / what it unlocks |
 |---|---|---|---|
-| Unique item definitions | `unique_items` | **Done** | Base, implicits, mod ids and roll overrides for Mageblood, Crown of Eyes and the rest (`scripts/re/unique_items.py`). Uses existing client hashes. |
+| Unique item definitions | `unique_items` | **Done** | Base, implicits, mod ids and roll overrides for Mageblood, Crown of Eyes and the rest (`F:/LocalExile-RE-Database/scripts/re/unique_items.py`). Uses existing client hashes. |
 | Radius jewel definitions and variants | `radius_jewels` (kind `radius`) | **Done** | 76 jewel rows (43 radius + 33 threshold), base/mod/variant/value/limit. |
 | Non-radius unique jewels | `unique_jewels` (kind `global`, `special`) | **Done** | 42 global + 1 special jewel definitions generated from PoB. |
 | Threshold jewel definitions | `radius_jewels` (kind `threshold`) | **Done** | 33 threshold jewels with base, limit and client mods. |

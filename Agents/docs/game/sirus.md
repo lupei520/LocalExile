@@ -409,11 +409,11 @@ the client:
   `ActiveSkills`, `ActionTypes`, `Animation`, `GrantedEffectStatSets(PerLevel)`, `Stats`, `Mods`, `MiscAnimated`,
   `GeometryAttack`, `GeometryTrigger`;
 - metadata: `Client/Content.ggpk`, mirrored in `data/game-files.zip` (`.ot`/`.ao`), plus the archive for the `.act`
-  files; UTF-16LE. `scripts/re/ot_components.py` (`rig_clips`, `all_contacts`) reads clip lengths and `contact` keys
+  files; UTF-16LE. `F:/LocalExile-RE-Database/scripts/re/ot_components.py` (`rig_clips`, `all_contacts`) reads clip lengths and `contact` keys
   (not `StandardEvent`s). Re-extraction:
 
   ```bash
-  dotnet run --no-build --project scripts/re/ggdump -- Client "Tools/re/out/orion" extract \
+  dotnet run --no-build --project F:/LocalExile-RE-Database/scripts/re/ggdump -- Client "F:/LocalExile-RE-Database/Tools/re/out/orion" extract \
     "^metadata/(monsters/atlasexiles/|npc/epilogue/atlasexile5|effects/spells/monsters_effects/atlasexiles/orion/)" \
     "\\.(dds|png|ogg|tga)$" 1
   ```

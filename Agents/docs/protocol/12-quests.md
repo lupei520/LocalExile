@@ -162,7 +162,7 @@ porting checklist: [campaign quests](../game/campaign-quests.md).
 
 **Room objects.** Rooms (`.arm`) list server objects next to their doodads: a type other than
 `Metadata/MiscellaneousObjects/Doodad`, e.g. `Metadata/NPC/Act1/Fairgraves` (the client spawns only plain doodads, and
-objects whose `.ot` says `no_serialise`, like the blockers). `scripts/re/atlas room-points` keeps them in
+objects whose `.ot` says `no_serialise`, like the blockers). `F:/LocalExile-RE-Database/scripts/re/atlas room-points` keeps them in
 `data/room-points.json` with the rooms that have monster or start points and, since version 5, the rooms that hold a
 quest object (an NPC, a `Metadata/QuestObjects/` object, a quest chest); such a room takes its actual placement
 (captured or from the Gateway's own generation, [14](14-monster-packs.md) §3), so `AreaPopulation.LoadObjects` gives
@@ -333,7 +333,7 @@ from the room's place and angle (the room fit is exact), the wall blocked while 
 Doorman in state 1, then S→C 0x2bc → 3. The wall showed up beside the gap, not across it, and did not block (with
 `object_size 0`, its blocking probably comes from cells the terrain marks for TriggerableBlockage); the Doorman was
 never drawn, though the client read his blob and the update. Their blobs, as the client read them
-(`scripts/re/frida/check-components.js`):
+(`F:/LocalExile-RE-Database/scripts/re/frida/check-components.js`):
 - `Tutorial_Blocker_3`: Positioned (16 bytes), BaseEvents, Animated (u8 0: the type's own model), **TriggerableBlockage**
   (`0x141e47880`: u8 blocked, then **only while blocked** a u8 count and that many u8; a count after an unblocked 0
   shifted the blob: Buffer Underflow), Transitionable (u8 state 1, `num_states` 1).

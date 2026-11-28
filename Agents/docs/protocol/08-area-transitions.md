@@ -88,7 +88,7 @@ The server has to place each exit where the client's own layout expects it. For 
 | **entrance2** | (196, 384) | **(384, 217)** | **exit to The Coast**, east edge (matches the map icon) |
 | default | (178, 346) | (346, 235) | the default arrival point (where a player coming into town appears) |
 
-`scripts/re/worldareas.py` reads WorldAreas rows (Id, Name, Act, IsTown, HasWaypoint, Connections, AreaLevel,
+`F:/LocalExile-RE-Database/scripts/re/worldareas.py` reads WorldAreas rows (Id, Name, Act, IsTown, HasWaypoint, Connections, AreaLevel,
 HASH16) straight from `Data/WorldAreas.datc64`. The JSON extraction of that table is still broken past the early columns.
 
 ## 4. All zones: what it takes
@@ -169,7 +169,7 @@ A record whose virtual `.ao` is no file keeps the `.ao` it names (its handle `+0
 
 ## 6. The area transition atlas (every WorldAreas row, offline)
 
-State of 2026-10-17. `scripts/re/atlas` derives every area's transitions and where each leads from the game files
+State of 2026-10-17. `F:/LocalExile-RE-Database/scripts/re/atlas` derives every area's transitions and where each leads from the game files
 alone. It writes **`data/area-transitions.json`** (not committed, because it is derived from the client) and prints the
 coverage report below. Parsers live in `src/GameServer.Data/Terrain` (`TileObjectFile` .tmd, `TilePlacement` codes,
 `GraphFile`, `RoomFile`, `TileDefinition`). Tests are in `tests/GameServer.Data.Tests/TerrainTests.cs`: the .tmd
@@ -177,7 +177,7 @@ binary and text forms, room and graph parsing, the town placement (388, 231) / 3
 code composition.
 
 ```bash
-dotnet run --project scripts/re/atlas -- Client/Content.ggpk
+dotnet run --project F:/LocalExile-RE-Database/scripts/re/atlas -- Client/Content.ggpk
 ```
 
 A run takes about 3 minutes. Other modes: `… survey` (tile key vs .tdt conventions), `… survey2 <graph regex>` (which
@@ -314,7 +314,7 @@ The `.ao` written is the record's handle `+0x38`: the virtual name, or the recor
 no file (§5, §8's rule); a generated layout's objects (`AreaObjects`) take the same.
 
 The client spawns only its own doodads from these records; server types (AreaTransition, Waypoint …) fail its type
-filter, which is why nothing in the client ever creates them. The Frida trace `scripts/re/frida/trace-tile-records.js`
+filter, which is why nothing in the client ever creates them. The Frida trace `F:/LocalExile-RE-Database/scripts/re/frida/trace-tile-records.js`
 is the same hook for one-off use.
 
 **Where they lead.** A layout the Gateway generates itself (`ServerLevels`, [re/011](../re/011-level-generation.md) §7)
@@ -446,10 +446,10 @@ reached that way after the Depraved Trinity dies: its `UnholyTrioLootLocator` su
 The organ portals reuse their art at both ends, so their direction must also use the placed boss room.
 `BloodVortex.ot` plays rig clip 0 to cover the arena and clip 1 on arrival; Lilly's NPCTalk 1395 then sails to Oriath.
 
-**The audit** (`scripts/re/exits`, from the repository root):
+**The audit** (`F:/LocalExile-RE-Database/scripts/re/exits`, from the repository root):
 
 ```bash
-dotnet run --project scripts/re/exits -c Release -- [area regex] [--all] [--seeds N] [--seed S] [--json out.json] [--quiet] [--notes] [--objects] [--quests]
+dotnet run --project F:/LocalExile-RE-Database/scripts/re/exits -c Release -- [area regex] [--all] [--seeds N] [--seed S] [--json out.json] [--quiet] [--notes] [--objects] [--quests]
 ```
 
 For every campaign area (WorldAreas "1_…" / "2_…" of acts 1–10 with a topology; `--all`: every area with one) that

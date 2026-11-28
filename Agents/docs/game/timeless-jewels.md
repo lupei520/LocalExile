@@ -170,7 +170,7 @@ also excluded.
 
 ## Server implementation
 
-1. **Geometry and item.** `scripts/re/passive-graphs` v5 emits `normal.groups` (group X/Y and each node's orbit/orbit
+1. **Geometry and item.** `F:/LocalExile-RE-Database/scripts/re/passive-graphs` v5 emits `normal.groups` (group X/Y and each node's orbit/orbit
    index); `PassiveTree` computes positions with the client's orbit radii and answers `NodesInRadius`. `TimelessJewelCatalog`
    creates the unique item, writes the six mod values and parses them back. The dev command is
    `/timeless <name> [displayed seed] [conqueror] | list`.

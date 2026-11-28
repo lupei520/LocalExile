@@ -34,7 +34,7 @@ The `ClientActor` constructor (`0x1421991d0`) walks a u16 list on the Actor type
 AreaTransitionAnimation, SinPickup, BloodVortexGetUp, EpilogueKnockdown, AncestralTrialDestroyTotem, …; Monster.ot:
 Move, Flee, StrafeLeft, StrafeRight, Advance, DoNothing, MonsterPickup), and the value is the action's
 **ActionTypes.dat `HASH16`**: Move = 10505 = **0x2909**, Interaction = 49766 = 0xc266 (id 0x0266). Traced live with
-`scripts/re/frida/trace-skills.js`: the player gets 12, a Hungry Corpse 9. Nothing on the wire is needed for them.
+`F:/LocalExile-RE-Database/scripts/re/frida/trace-skills.js`: the player gets 12, a Hungry Corpse 9. Nothing on the wire is needed for them.
 `ot_components.py` extracts each type's list (`basic_actions` in `data/object-types.json`). Monsters that rise from the
 ground add `Emerge` (16641 = 0x4101, id **0x0101**), which the server starts with 0x1ab to raise them
 ([10](10-chat-and-commands.md) §5).
@@ -556,7 +556,7 @@ of 33 ms (live 2026-11-05, 38 of 39), which bounds the release to 0.363..0.396 s
 passes the clip's length, or the ACT's `attack_time`).
 
 The default attack's clip is the class ACT's stance `Melee` entry (`data/animation-contacts.json` "defaultAttack",
-`scripts/re/anim_contacts.py`): a rig clip (`attack1_wand`; `attack1_bow` with `item_animation`, the bow's own rig), or
+`F:/LocalExile-RE-Database/scripts/re/anim_contacts.py`): a rig clip (`attack1_wand`; `attack1_bow` with `item_animation`, the bow's own rig), or
 a *view* of one that the class's `<Class>NoWind.ao` defines (`view_of`/`view_name`/`view_begin`/`view_end`:
 `attack_sword_01a` is `doublestrike_sword` up to 365 ms, `attack_sword_01b` from 365 ms, and the client plays the two in
 an order not predicted: 51 sword swings, no sequence seed found), with an `attack_time` budget in seconds
@@ -1025,7 +1025,7 @@ Live 2026-10-17: Hungry Corpses walk up, swing (animated) and lower the player's
   native straight attack rotates the lateral offset too, then rounds the launch point to grid cells. The offset scales
   with the model when `use_scaled_contact_offset` says so (MonsterVarieties `ModelSizeMultiplier`), and the flight
   still runs from the monster toward the aim (`maintain_projectile_direction_when_using_contact_position`). Data:
-  `data/monster-contacts.json` (`scripts/re/monster_contacts.py`: per variety the ACT pools of `Melee` and the
+  `data/monster-contacts.json` (`F:/LocalExile-RE-Database/scripts/re/monster_contacts.py`: per variety the ACT pools of `Melee` and the
   projectile tables' animation keys, each clip's index, length, contact and position, rig events merged with the .ao
   chain's as `ot_components.rig_clips`). Whether the client seeds a monster action's clip choice from the 0xffff
   sequence is assumed from the wand's selector and still needs a live check (the two clips differ by 75 ms and 1.3
@@ -1048,7 +1048,7 @@ Live 2026-10-17: Hungry Corpses walk up, swing (animated) and lower the player's
   object itself plays nothing: the client's Projectile component is inert for a server object, and unlike the wand
   bolt's .ao (`default_animation = projectile_01`) the mortar's declares no default, so it was invisible until the
   Gateway started its rig's flight clip (live 2026-10-29). `data/projectile-clips.json`
-  (`scripts/re/projectile_clips.py`, every Projectiles row's first .ao → its rig's animation list) gives each
+  (`F:/LocalExile-RE-Database/scripts/re/projectile_clips.py`, every Projectiles row's first .ao → its rig's animation list) gives each
   projectile type its flight clip (LoopAnimationIds: the mortar's `proj`, index 1, 1 s once, played at spawn by 0x1b2
   at the speed that stretches it over the flight, as `mortar_projectile_scale_animation_speed_instead_of_projectile_speed`
   says) and its impact clip (ImpactAnimationIds: `end`, index 0, 666 ms, played where it lands, the object staying
@@ -1154,9 +1154,9 @@ See [league modes](../game/league-modes.md) for persistence, stale-ticket checks
 **Client stat key = Stats.dat row + 1** with the vendored schema: every key read during an attack matches
 (0xf5 → row 244 `movement_velocity_+%`, 0x7d → 124 `base_maximum_life`, 0x144 → 323
 `main_hand_minimum_attack_distance`, 0x35a → 857 `is_totem`, 0xce6 → 3301 `virtual_action_speed_+%`, …).
-`scripts/re/frida/trace-skill-stats.js` logs the keys, values and callers of the stat getter `0x1424d6510` while an
+`F:/LocalExile-RE-Database/scripts/re/frida/trace-skill-stats.js` logs the keys, values and callers of the stat getter `0x1424d6510` while an
 action is created (`0x1419473e0`) or started (`0x141e937b0`); `dump-stats-object.js` dumps the stored (key, value)
-vector (stats +0xf0) of whichever stats object answers a key; `scripts/re/statkeys.py <key>…` lists the client code
+vector (stats +0xf0) of whichever stats object answers a key; `F:/LocalExile-RE-Database/scripts/re/statkeys.py <key>…` lists the client code
 that reads a key (`mov edx, key` + call). Stats like `main_hand_total_base_weapon_attack_duration_ms` are read by many
 small calculators in `0x141b..`–`0x141d..`.
 
@@ -1317,7 +1317,7 @@ Live 2026-10-18 with the Witch's Fireball. Code: `SkillCatalog.EffectStats`, `Ge
   Monster identity, death, removal, area transfer, disconnection and pause are checked at that actual send point.
   Ordinary monster swing contact also commits under its original action generation at the send gate and waits on
   game time, so pause cannot consume its remaining windup and recovery expiry cannot revive an interrupted hit.
-  `data/monster-takehit.json` (`python -I scripts/re/monster_takehit.py`) holds each MonsterVarieties
+  `data/monster-takehit.json` (`python -I F:/LocalExile-RE-Database/scripts/re/monster_takehit.py`) holds each MonsterVarieties
   row's index(es) and clip lengths: its `.act` maps `TakeHit` to a clip, and the `.ao`'s `AnimationController` names
   the rig. A rig whose parsed animations do not add up to the `.amd`'s count line is skipped (a missed entry would shift
   every later index to a wrong but in-range clip). 26 `.act`
@@ -1429,7 +1429,7 @@ Live 2026-10-18 with the Witch's Fireball. Code: `SkillCatalog.EffectStats`, `Ge
   Impact removal uses the existing connection effect scheduler, including area retirement, rather than per-hit tasks.
 - **Release.** A spell leaves at its cast animation's **contact** keyframe, which the client plays stretched to the cast
   time: the Witch's `spell_projectile_wand` in `Art/Models/CHARACTERS/Witch/rig.amd` is 1066 ms long with `contact` at
-  599 ms, so Fireball leaves after 56% of the cast. `python -I scripts/re/anim_contacts.py` writes every class's
+  599 ms, so Fireball leaves after 56% of the cast. `python -I F:/LocalExile-RE-Database/scripts/re/anim_contacts.py` writes every class's
   contacts to data/animation-contacts.json (`AnimationContacts`); the Gateway waits cast time × that fraction.
   An area spell plays its action's Animation.dat row: the spell action base `0x1419e9840` asks virtual +0x4e0 (the
   base `0x141242690` returns 0x16, row 22 `SpellAreaOfEffect`); the IceNova action (ActionTypes 0x2748, constructor
@@ -1987,7 +1987,7 @@ The client also needs final `skill_behaviour_variation=4`, absent from that stat
 creates ordinary Spark objects. Spark slot 0x310 selects the tornado branch at `0x141b35587`.
 Variation 4 has no 150-cell leash and forgets client contacts every 100 ms; official server repeat parity remains unverified.
 
-**Spark's wander (live 2026-10-31, Frida `scripts/re/frida/trace-spark-legs.js`, 1,084 sparks).** Each spark is its own
+**Spark's wander (live 2026-10-31, Frida `F:/LocalExile-RE-Database/scripts/re/frida/trace-spark-legs.js`, 1,084 sparks).** Each spark is its own
 copy of the Spark action. Its first leg seeds the client's small generator (`0x14146fcd0`, the TinyMT32 key
 initializer with this client's constants, as `AnimationVariantSelector.NativeRandom`) from four words: the use's
 sequence (`+0x11a`), 2 + the spark's index in the volley (`+0x11c`), `+0x2d0` (0) and the owner's `+0x88` (the
@@ -2082,7 +2082,7 @@ Native flight/contact logic resides in action/Positioned paths, not this small c
   The native flights have different durations; their per-projectile speed variation is not yet mirrored.
   Spectral Throw's row is `Metadata/Projectiles/ThrownWeapon` (1000). Its action (ThrownWeaponProjectile, HASH16
   0xcf7b) draws its own weapon, as a spell does, so the server sends none. Frida 2026-11-02
-  (`scripts/re/frida/trace-projectile-path.js`, Positioned path of the client's object): the weapon slows evenly to a
+  (`F:/LocalExile-RE-Database/scripts/re/frida/trace-projectile-path.js`, Positioned path of the client's object): the weapon slows evenly to a
   stop 42 cells out over 0.85 s whatever the aim, rests 0.26 s, then speeds back to the thrower in about 0.84 s.
   The release is not a throw clip: the class ACTs map `SpectralThrow = "@Melee"`, and with a one-handed sword, mace or
   axe and a shield (there is no one-handed mace or axe stance) that Melee alternates the views
@@ -2299,7 +2299,7 @@ Native flight/contact logic resides in action/Positioned paths, not this small c
 - **Placed tiles of generated areas (live 2026-10-18).** `0x142047a50` loops over the finished terrain grid
   (arg0 +0x28: the 0x38-byte entries `0x141d88190` reads; entry +0 = subtile record whose heights vector is at +0/+8,
   +0x30 i16 height offset, +0x36 code; terrain +0x104 = multiplier, 1 in both areas). The read-only Frida hook
-  `scripts/re/frida/capture-terrain-tiles.js` dumps them on entry (no calls into the client; the client stayed up);
+  `F:/LocalExile-RE-Database/scripts/re/frida/capture-terrain-tiles.js` dumps them on entry (no calls into the client; the client stayed up);
   `scripts/walkmaps/heights.py` applies the client's lookup (code tables `0x142faa4d8`, `0x142fc2028`). The town
   capture reproduces the known grid exactly; The Coast seed 1 is 1725 × 1725, −37..90.
 - **Sign.** World z points down, but 0x1ba's signed height marker points up: `marker = -z / 7.8125`.
@@ -2328,7 +2328,7 @@ Native flight/contact logic resides in action/Positioned paths, not this small c
   a wand bolt from the ACT-selected clip's tip (attack1_wand: 82 units ahead, 94 up). Without rig data for the class
   or weapon the old 1.5 cells ahead at `Game_PROJECTILE_HEIGHT` remain. The positions come from the rig .amd events
   (plus the .ao chain's event lists; the Ranger's parent DexNoWind.ao adds only trail and timing events), extracted
-  by `scripts/re/anim_contacts.py` (manifest `animation-contacts` v3).
+  by `F:/LocalExile-RE-Database/scripts/re/anim_contacts.py` (manifest `animation-contacts` v3).
   The original action, life and area epoch must still be valid at creation. An already-paused use is rejected before
   changing action, walk or attack pacing; an accepted echo/creation queued behind a later pause waits for resume.
   Ground confirmation runs outside serial input dispatch, so resume and a cancelling move remain processable.
@@ -2486,7 +2486,7 @@ inactive main hand counting as Unarmed (row 36), either hand fitting. Automated 
 Varunastra also fits any listed one-hand melee class (here and for support restrictions); its ItemClasses row and
 native weapon type stay a sword ([20](20-damage.md) §2b). Support resolution still reads only the main hand.
 
-The rest of `FUN_141eee810` (Frida 2026-11-01, `scripts/re/frida/trace-skill-usable.js` and
+The rest of `FUN_141eee810` (Frida 2026-11-01, `F:/LocalExile-RE-Database/scripts/re/frida/trace-skill-usable.js` and
 `trace-skill-usable-stats.js`), with ebp the main and esi the off hand's type, every test reading the skill's stats:
 +0xb0 starts at 1 and is cleared by `skill_number_of_triggers` over 1, `skill_disabled_by_stat`, an Attack (type 1)
 with `disable_skill_if_melee_attack` (unless the main hand is 14 or 9) or `disable_skill_if_weapon_not_bow`,
@@ -2926,7 +2926,7 @@ Coverage: `PhreciaFourClassesTests` (Polytheist's admission).
 
 ## 10k. Shield Charge: the charge action
 
-Found with Frida on 2026-11-01 (`scripts/re/frida/trace-action-state.js`, `trace-call-stats.js`, `trace-stat-source.js`,
+Found with Frida on 2026-11-01 (`F:/LocalExile-RE-Database/scripts/re/frida/trace-action-state.js`, `trace-call-stats.js`, `trace-stat-source.js`,
 `trace-charge-hits.js`); usability (the shield beside a one-handed weapon) is §10a.
 
 **The action.** The client creates the local player's actions in `0x141ef0050` (manager, &action, skill id) and starts

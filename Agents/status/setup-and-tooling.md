@@ -10,13 +10,13 @@ Part of [Status](../Status.md); what to build next in this area is in
   work with the same code: the release (build 327984) and the 3.29.3.5 hotfix (build 328126; login, zones, combat,
   items and waypoints live 2026-11-09). 3.29.3d (build 328228) runs with the same code too: login, a new character,
   The Twilight Strand and a resync on a headless client, then the same character on 3.29.3.5 (2026-11-11).
-  The live scripts (`scripts/re/frida`, the walk-map recorder) hold the release's data addresses and where each
+  The live scripts (`F:/LocalExile-RE-Database/scripts/re/frida`, the walk-map recorder) hold the release's data addresses and where each
   sits in the hotfix and in 3.29.3d: the component checker names all 537 component parts of 50 objects on both
   (2026-11-11; with the release's addresses alone it named 49 on the hotfix).
   Only the builds listed in `ClientBuilds.cs` run, each recognized by its
   executable's hash; any other is refused (the launcher's `check`, Auth's `keygen` and `patch` and the constants
   extraction on real 3.29.3.5, 3.29.3d and 3.29.3b executables, 2026-11-11).
-  Port tools: `scripts/re/port`, `PortMap.java`; the hash-pinned network manifest reproduces selected branches and
+  Port tools: `F:/LocalExile-RE-Database/scripts/re/port`, `PortMap.java`; the hash-pinned network manifest reproduces selected branches and
   field/data references across 3.29.3b/c/hotfix/d, with whole-program comparator exceptions explicitly unresolved.
   Docs: [tooling](../docs/re/tooling.md) §11 and its network contract evidence.
 - Game data extracted from the GGPK in one step: `scripts/dev/extract-data.ps1` regenerates each data file that is
@@ -28,7 +28,7 @@ Part of [Status](../Status.md); what to build next in this area is in
 - The servers run without `Client/`: level generation and the Phrecia graph check read `data/game-files.zip` (every file
   of the types they read), the HNC mask and GGPK root hash come from `data/client-constants.json`, and Node is not needed
   at run time. `live.ps1` refreshes the root hash before each client start, because the gateway list in the GGPK changes it.
-  Code: `scripts/re/game-pack`, `GamePack.cs`, `ClientConstants.cs`.
+  Code: `F:/LocalExile-RE-Database/scripts/re/game-pack`, `GamePack.cs`, `ClientConstants.cs`.
 - Player releases, started by hand: a workflow builds a draft with a self-contained zip, and `LocalExile.exe` takes a player
   from the client to the game with no SDK, Python or Node installed (`--json` for a GUI).
   Built and its extraction checked on a PC's client; the first full client run is the maintainer's check of the first draft.
@@ -143,7 +143,7 @@ Part of [Status](../Status.md); what to build next in this area is in
   The exporter refuses modified source graphs and never installs its output into the client archive.
   This is data tooling only; Gateway consumers and native integration remain later work.
   This standalone layer has no new native launch proof; client archive mutation requires separate agreement.
-  Code: `PassiveSkillGraph.cs`, `AdditionalAscendancyGraph.cs`, `GameFileSystem.cs`, `scripts/re/passive-graphs`.
+  Code: `PassiveSkillGraph.cs`, `AdditionalAscendancyGraph.cs`, `GameFileSystem.cs`, `F:/LocalExile-RE-Database/scripts/re/passive-graphs`.
   Docs: [passive graph data guide](../docs/dev/passive-graph-data.md).
 
 - Several stacks and clients on one PC: `live.ps1 -PortBase N` runs a checkout's servers on their own five ports
@@ -178,7 +178,7 @@ Part of [Status](../Status.md); what to build next in this area is in
 - Debugging aids: timestamped server logs, whole exceptions with stack traces (a failing packet handler names its
   messages), the reason on every `DISCONNECT` line, archived logs of the last 10 full runs, each connection's last 256
   packets (printed after an error or an unexplained disconnect, dumped to `logs\packets`, `/lastpackets`), `Game_TRACE`
-  categories, `scripts/dev/bugreport.ps1` and `scripts/re/frida/trace-crash.js`.
+  categories, `scripts/dev/bugreport.ps1` and `F:/LocalExile-RE-Database/scripts/re/frida/trace-crash.js`.
   Routine outgoing packet summaries use a bounded background queue; explicit packet tracing stays synchronous.
   Unit-tested (`ServerLogTests`), the archive pruning and the bug report (logs held open, names
   in every form) checked with scripts; a live run that catches a client crash with the dumps and `trace-crash.js` is
@@ -221,7 +221,7 @@ AGENTS.md.
 Pull request checks: a scan of added lines for hidden text, the SQL rules and a from-scratch build of every database, and
 files only the maintainer approves ([docs](../docs/dev/pr-checks.md)).
 
-Everything used to work out the protocol is in the repository: the Ghidra, Frida and Python scripts in `scripts/re/`,
+Everything used to work out the protocol is in the repository: the Ghidra, Frida and Python scripts in `F:/LocalExile-RE-Database/scripts/re/`,
 our own tools in `Tools/`, and how to install the third-party ones in [GettingStarted](../GettingStarted.md)
 ("Third-party tools").
 The full reverse-engineering setup has not yet been rebuilt from a fresh clone;
@@ -232,7 +232,7 @@ S→C: [schema.md](../docs/protocol/schema.md), the four factories (instance 272
 each equal to its factory switch's explicit cases.
 C→S: [c2s.md](../docs/protocol/c2s.md), instance 354, login 28 and patch 4 ids, from every caller of the stream flush.
 The [offline length audit](../docs/re/tooling.md) checks the Gateway's fixed lengths and emits instance candidates.
-Code: `scripts/re/ghidra/ReadSchema.java`, `SendSites.java`, `scripts/re/schema_md.py`, `c2s_md.py`.
+Code: `F:/LocalExile-RE-Database/scripts/re/ghidra/ReadSchema.java`, `SendSites.java`, `F:/LocalExile-RE-Database/scripts/re/schema_md.py`, `c2s_md.py`.
 
 Optional [native client control](../docs/dev/client-control.md) provides CLI/JSON RPC for development without repeated
 UI input.

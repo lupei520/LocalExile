@@ -44,7 +44,7 @@ Items keep the Roadmap's priority groups, and are in rough priority order within
   Corpse consumers still need authoritative final-death registration and identity; one-use consumption exists only as
   Deathrattle's `SpawnedMonster.CorpseConsumed` flag, with no reservation shared between consumers.
   Preserve zero-Life, type, spectre and owned restrictions; dead snapshots also need Actor's conditional death bytes.
-  Check every new component with `scripts/re/frida/check-components.js`.
+  Check every new component with `F:/LocalExile-RE-Database/scripts/re/frida/check-components.js`.
   Extend contact timing to off-hand/special actions only after resolving their actual AO, animation category and
   selection rules; test fast/natural/slow/capped periods and mid-swing action-speed changes in both network modes.
   Ambiguous addon resources and unsupported animation scripts need explicit extraction before opting in

@@ -140,7 +140,7 @@ yet confirmed on screen).
   leaves its mode (graph view +0x17b8: 2 → 0, `0x14098bec0`) when the tree reports a newly allocated node, so 0x33's
   lists must be **sorted**: the handler diffs them against its own sorted list (set difference `0x141f1aea0`), and an
   unsorted list made kept nodes look newly allocated (`0x141efd280` → event → `0x1409dea10` → `0x1409df890` with 0;
-  traced with `scripts/re/frida/trace-tree-mode.js`).
+  traced with `F:/LocalExile-RE-Database/scripts/re/frida/trace-tree-mode.js`).
   0x34 has the same u32 node + u8 expansion layout (its "u16 0" is the node's high half).
 - **Gold respec**: the client's per-node cost `0x141f019b0` is `VillageBalancePerLevelShared.dat` GoldRespecCost at
   the character's level (4 gold at level 1, 29119 at 100) times the node's multiplier: 1, 0 for an `IsMultipleChoice`

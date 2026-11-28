@@ -31,7 +31,7 @@ A one-off script over the schema and the live log produced 31 candidates. The us
 short: a count or a section byte, then a loop of `raw2` / `raw4` or a fixed 22-byte blob. 0x1a3 and 0x1a4 sit in that
 list (`schema.md` §0x1a3 / §0x1a4).
 
-Do not send every candidate. Cross them with the instance dispatcher first (`scripts/re/dispatch_ids.py`): id → case
+Do not send every candidate. Cross them with the instance dispatcher first (`F:/LocalExile-RE-Database/scripts/re/dispatch_ids.py`): id → case
 byte at `0x14215b764` → jump at `0x14215b36c + 4 * case`. A case that writes `r13 + 0xd030` / `+0xd070` is Atlas
 state; one that writes `+0xd898` is not.
 
@@ -52,7 +52,7 @@ with the 0x3d Atlas presets, **before** 0x21. A new completion in the instance i
 
 ## 4. Static walk of Game.exe (no Ghidra)
 
-Local helpers (git-ignored `Tools/re/out/`, `pefile` + `capstone` in `.venv`):
+Local helpers (git-ignored `F:/LocalExile-RE-Database/Tools/re/out/`, `pefile` + `capstone` in `.venv`):
 
 | Need | How |
 |---|---|

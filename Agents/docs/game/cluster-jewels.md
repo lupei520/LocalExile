@@ -152,7 +152,7 @@ allocated: a tree that lists nodes of a jewel the client no longer has crashes i
 
 The ids come from the client's own node-id function (`FUN_141f15060`; the generator is `FUN_141f16a00` and the
 constructor `FUN_141f17de0`, all decompiled after the full analysis and traced live with
-`scripts/re/frida/trace-cluster-ids.js`):
+`F:/LocalExile-RE-Database/scripts/re/frida/trace-cluster-ids.js`):
 
 - the block base is `39 * ClusterIndex` for a jewel in a tree socket (cell 20, index 5, uses 195);
 - a child of one (a large jewel's socket cell) adds `9 * its ClusterIndex + 12` (cell 51 -> 207, cell 53 -> 225);
@@ -208,8 +208,8 @@ that carries them in the wrong list makes it resolve a tree node and fail (`Pass
 is why sending them for a jewel the client has no layout for crashes it.
 
 The 0x33 handler (`0x141ef8f70`), the node apply/refund functions (`0x141efd280`, `0x141efd490`), the id function and
-the generator were decompiled with Ghidra (project `Tools/ghidra-projects/poe3293`, `-noanalysis` read-only runs); the
-id function is also hooked live by `scripts/re/frida/trace-cluster-ids.js`, which logs `(slot, size, position, id)` for
+the generator were decompiled with Ghidra (project `F:/LocalExile-RE-Database/Tools/ghidra-projects/Game3293`, `-noanalysis` read-only runs); the
+id function is also hooked live by `F:/LocalExile-RE-Database/scripts/re/frida/trace-cluster-ids.js`, which logs `(slot, size, position, id)` for
 every expansion node and is the quickest way to check a new shape.
 
 ## Code

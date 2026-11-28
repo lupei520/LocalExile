@@ -12,7 +12,7 @@ ordering and parity comparisons through the existing [Frida tooling](../tooling.
 
 ## 1. Scope and implementation plan
 
-1. Add a self-contained probe to the existing `scripts/re/frida/run.py` JSONL workflow.
+1. Add a self-contained probe to the existing `F:/LocalExile-RE-Database/scripts/re/frida/run.py` JSONL workflow.
    Record action scopes, identity snapshots, initializer inputs/output state, bounded draws, object hashes,
    binding, contacts, terminal calls, result arrivals, exact lookups and stage changes.
 2. Check x64 PE timestamp/image size and every hook prefix before installing any hook.
@@ -291,10 +291,10 @@ Do not load `common.js`: this probe is self-contained.
 The existing runner appends with `--log`; each probe start is a separate capture session.
 
 ```powershell
-python scripts/re/frida/run.py Game.patched.exe --seconds 30 --finish-rpc finish --log logs/projectile-execution.jsonl scripts/re/frida/trace-projectile-execution.js
-python scripts/re/projectiles/analyze_execution_capture.py logs/projectile-execution.jsonl
-python -m unittest discover -s scripts/re/projectiles -p test_execution_capture.py
-node --test scripts/re/projectiles/test_execution_probe.js
+python F:/LocalExile-RE-Database/scripts/re/frida/run.py Game.patched.exe --seconds 30 --finish-rpc finish --log logs/projectile-execution.jsonl F:/LocalExile-RE-Database/scripts/re/frida/trace-projectile-execution.js
+python F:/LocalExile-RE-Database/scripts/re/projectiles/analyze_execution_capture.py logs/projectile-execution.jsonl
+python -m unittest discover -s F:/LocalExile-RE-Database/scripts/re/projectiles -p test_execution_capture.py
+node --test F:/LocalExile-RE-Database/scripts/re/projectiles/test_execution_probe.js
 ```
 
 Read the capture-start limitations, probe errors, event-cap status and analyzer diagnostics before comparing outcomes.

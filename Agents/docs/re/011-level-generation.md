@@ -799,7 +799,7 @@ Strand seed 1: the first 83 draws match the trace, including all 21 cell-area to
    Neither is in the client; poelab.com's daily layout files (rooms, exits, secrets, Izaro's phases, some areacodes)
    show both: of all 2³² seeds only the day's number gives 2026-11-07's Eternal layout, it gives the other tiers' and
    five archived 2026 days' too, and the area rule picked all 91 rooms with a choice. `LabyrinthLayout` ports all of
-   `0x1424e9d80` (connections and secrets too: 168 client layouts match, `scripts/re/frida/lab-layout.py` and
+   `0x1424e9d80` (connections and secrets too: 168 client layouts match, `F:/LocalExile-RE-Database/scripts/re/frida/lab-layout.py` and
    `lg.ps1 lablayout`), and the three boss-end traces match. Any other area whose id contains "_quad_door" or "_branch_door" gets the gold door: the collected nodes are
    shuffled when all are plain "secret" (one `Next(count)`, then `Uniform(count − i)` per place, swap with the front)
    or else stably sorted by
@@ -1577,17 +1577,17 @@ This enables manual recording and Gateway `/tour`; `tourloop.py` and `client_con
   quest objects) and the rooms' monster points fitted from either side's doodads; `tourloop.py` adds one for a stop it
   drops (the client's log and its Windows crash event) and keeps each run's server logs in `logs/tour-runs/`. A list's areas must be known to the
   transition catalog (`AreaTransitionCatalog.HashOf`; the Labyrinth areas are not yet).
-- **Running levelgen:** `scripts/re/levelgen/lg.ps1 <command> …` (not `dotnet run`, which costs ~12 s a call): it
+- **Running levelgen:** `F:/LocalExile-RE-Database/scripts/re/levelgen/lg.ps1 <command> …` (not `dotnet run`, which costs ~12 s a call): it
   builds into `bin/lg` only when a source changed and hands the command to the levelgen server (`levelgen serve`,
   started on first use from a copy of the build, replaced after a rebuild), which keeps the game files and the
   terrain cache open: ~0.5 s a call. `LEVELGEN_LOCAL=1` runs a command in its own process.
-- **Gate:** `scripts/re/levelgen/gate.ps1` before every commit to the generator: every seed-1 trace (tile hash,
+- **Gate:** `F:/LocalExile-RE-Database/scripts/re/levelgen/gate.ps1` before every commit to the generator: every seed-1 trace (tile hash,
   every draw the port makes, both grids, the doodads; a trace with no `.doodads.json` is counted apart, not as a
   doodad failure, and an empty one (the recorder writes it for an area that places none, such as HideoutTemplarLab and
   MapWorldsGorge seed 1) passes when the port places none either; the cell heights against `.heights.bin` and the
   transitions against `.transitions.json`, §6b / §7, each counted apart without a capture) and every logged (area,
   seed), run by worker
-  processes (~5 min), compared with `scripts/re/levelgen/gate-baseline.json` (gained / lost per check), then the
+  processes (~5 min), compared with `F:/LocalExile-RE-Database/scripts/re/levelgen/gate-baseline.json` (gained / lost per check), then the
   three test suites; it fails when anything was lost. A logged load whose hash is wrong (or that stops) is also run
   against its own trace (every logged load has one since the capture tours), for its draws and first difference. It
   also prints the work queue: seed-1 traces grouped by the client's caller at the first difference, every wrong
@@ -1616,7 +1616,7 @@ This enables manual recording and Gateway `/tour`; `tourloop.py` and `client_con
   (world +0xd4).
 - **Survey:** `lg.ps1 survey [--jobs N]` runs every WorldAreas area with a topology and no trace through the port at
   seed 1 and its area level: generation, walkability, doodads, cell heights. It writes
-  `scripts/re/levelgen/survey-latest.json` (local) and a count per stop reason. "ok" only means the port got
+  `F:/LocalExile-RE-Database/scripts/re/levelgen/survey-latest.json` (local) and a count per stop reason. "ok" only means the port got
   through; nothing compares it with the client. Since the tour of 2026-10-27 recorded every area the client can
   generate, only the 234 rows with no client level are left without a trace. Before that tour (2026-10-26): 1717
   areas, 1404 ok, 313 stops. The commonest stops were "Could not fix heights in dungeon" (84), the extra room pool

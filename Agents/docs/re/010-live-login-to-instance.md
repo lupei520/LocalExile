@@ -5,7 +5,7 @@
 > traced one.
 
 First end-to-end run of the patched 3.29.3b client (`scripts/dev/live.ps1`) against `GameServer.Auth serve`,
-`GameServer.Patch` and the `GameServer.Gateway` capture stub. Logs: `Tools/re/out/live-*.log`.
+`GameServer.Patch` and the `GameServer.Gateway` capture stub. Logs: `F:/LocalExile-RE-Database/Tools/re/out/live-*.log`.
 Covered by `LoginServerSessionTests.Live_verified_flow_lists_characters_and_assigns_an_instance`.
 
 ## Login connection (Salsa20 after the doc 008 handshake)
@@ -24,7 +24,7 @@ ticket and the 64 key bytes are `InstanceKeyring.Key(ticket)`.)
 
 ## Instance connection (:6112), static analysis (Ghidra, 2026-10-16)
 Implemented in `src/GameServer.Core/Protocol/Instance/InstanceProtocol.cs` and served by `GameServer.Gateway`. Tests:
-`InstanceProtocolTests`. Helpers added: `scripts/re/ghidra/Callers.java` (who references a symbol or address) and
+`InstanceProtocolTests`. Helpers added: `F:/LocalExile-RE-Database/scripts/re/ghidra/Callers.java` (who references a symbol or address) and
 `FindHtons.java`.
 
 ### Connect path
@@ -142,7 +142,7 @@ sets its vtable:
 | Inventories | `0x141e22270` | `0x1435a6cb8` | slot 20 `0x141e22490` | u8 n inventories (u8 + `0x1424fb090` each), u8 n2 |
 | Actor | `0x141e8e760` | `0x1435b5088` | none | — |
 
-Optional parts of Positioned/Animated (flag bits) are listed in the decompiles `Tools/re/out/deser*.c`.
+Optional parts of Positioned/Animated (flag bits) are listed in the decompiles `F:/LocalExile-RE-Database/Tools/re/out/deser*.c`.
 Spatial index: Positioned objects go into buckets of 23×23 grid units, index (y/23)·width + x/23, **no bounds check**
 (`0x141d87640` → `0x141d7fb50`).
 

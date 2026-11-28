@@ -89,7 +89,7 @@ group in `pump+0x18..+0x20` through the group's vtable slot 1. The first one tha
 registered with `0x1429a7710(pump, group)` (which inserts at the front).
 
 All four groups in the client share the generic handle slot `0x1429a7660` and differ in their factory (slot 2).
-`scripts/re/scanvt.py 0x1429a7660` finds them:
+`F:/LocalExile-RE-Database/scripts/re/scanvt.py 0x1429a7660` finds them:
 
 | Group vtable | Factory (slot 2) | Connection |
 |---|---|---|
@@ -112,7 +112,7 @@ for the original factory/header/intake composition and its verification boundari
 ## 6. The instance dispatcher
 
 `0x142150ae0(this+8, stream, msg)`: `switch(byte_table_0x14215b764[id − 0x0d])` for 0x0d ≤ id < 0x2fc. Ids that hit the
-default case do nothing. `scripts/re/dispatch_ids.py` prints the mapping. The cases used so far:
+default case do nothing. `F:/LocalExile-RE-Database/scripts/re/dispatch_ids.py` prints the mapping. The cases used so far:
 
 | Id | Case | What it does | Doc |
 |---|---|---|---|

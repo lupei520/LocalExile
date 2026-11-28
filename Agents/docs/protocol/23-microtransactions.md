@@ -287,7 +287,7 @@ Verified live 2026-10-23: skins, attachments, character effects, footprints, por
   replacing A with B under the same key skips target removal even when both have record 0.
   `0x140ce1010` forwards target updates and `0x140ce1060` forwards removal; `0x140cded10` looks up a full u32 key.
   A fresh key therefore exercises removal/addition instead of reusing an existing target's UI identity.
-  These are static observations from `scripts/re/dis.py`, not observed execution or a complete picker trace.
+  These are static observations from `F:/LocalExile-RE-Database/scripts/re/dis.py`, not observed execution or a complete picker trace.
   The REA full-program analysis was stopped before returning a decompilation; it adds no further protocol evidence.
   The client-side reason a same-key update can leave the picker stale remains separate from these server defects.
   Automated binding, save and queued-send tests cannot verify the native picker UI.

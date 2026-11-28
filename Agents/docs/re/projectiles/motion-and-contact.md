@@ -58,7 +58,7 @@ The start-height sentinel `0x7fffffff` suppresses the ordinary height-axis contr
 Arc initialization uses that route and installs a separate height polynomial.
 Do not replace this path with an unspecified Bresenham implementation: a different half-tie rule changes contact cells.
 
-An [offline reference](../../../../scripts/re/projectiles/native_projectile_raster.py) covers only the finite,
+An [offline reference](../../../../F:/LocalExile-RE-Database/scripts/re/projectiles/native_projectile_raster.py) covers only the finite,
 nonzero-length, nonoverflow ordinary integer recurrence.
 It rejects sentinel-height and overflow cases; it does not simulate time, collisions or the client process.
 

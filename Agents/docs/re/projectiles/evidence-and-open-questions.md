@@ -20,7 +20,7 @@ The local sealed manifest has 137 file records, including 57 committed-source re
 Its file lengths/hashes and committed-source Git blobs were rechecked during delivery preparation.
 These counts describe provenance, not algorithm coverage or completion.
 The manifest itself contains private workstation paths and is not distributed.
-The [public receipt](../../../../scripts/re/projectiles/fixtures/evidence-receipt.json) keeps sanitized identities,
+The [public receipt](../../../../F:/LocalExile-RE-Database/scripts/re/projectiles/fixtures/evidence-receipt.json) keeps sanitized identities,
 selected original audit hashes and bounded semantic projections.
 
 ## 2. What is distributed
@@ -41,7 +41,7 @@ evidence in the original workspace; no historical evidence was rewritten to manu
 ## 3. Evidence classes and verification
 
 The [root evidence definitions](../012-projectile-execution.md#2-evidence-and-interpretation) apply throughout.
-The public verification entry is [verify_delivery.py](../../../../scripts/re/projectiles/verify_delivery.py).
+The public verification entry is [verify_delivery.py](../../../../F:/LocalExile-RE-Database/scripts/re/projectiles/verify_delivery.py).
 Its scalar algorithms execute translated reference code and do not load the pinned PE.
 Its probe/analyzer tests use mocks and synthetic events; they are not official captures or an actual Frida attach.
 

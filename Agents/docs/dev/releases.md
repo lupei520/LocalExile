@@ -116,4 +116,4 @@ A GUI keeps the process running while the game runs: ending it ends the servers 
 - Not code-signed: SmartScreen and antivirus may warn, and `Game.patched.exe` is a modified executable.
 - Walk-map capture and hot reload are for checkouts: a release has neither Frida nor the SDK.
   Modules cannot be rebuilt in a release, and mods from elsewhere go in `Mods/Binaries/` built.
-- The extraction keeps its file cache in `Tools\re\out\ot`, so it needs space beside the install.
+- The extraction keeps its file cache in `F:/LocalExile-RE-Database/Tools/re/out\ot`, so it needs space beside the install.

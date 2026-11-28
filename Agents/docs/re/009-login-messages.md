@@ -1,7 +1,7 @@
 # 009 — Login connection message set (static, 2026-10-16)
 
 Client 3.29.3c (`Client/Game.exe`, image base 0x140000000; derived on 3.29.3b, addresses ported). Derived statically
-from the Ghidra project (`scripts/re/ghidra/g.sh` with `Decomp.java`, `RefsIn.java` and the new `FindSenders.java`). No
+from the Ghidra project (`F:/LocalExile-RE-Database/scripts/re/ghidra/g.sh` with `Decomp.java`, `RefsIn.java` and the new `FindSenders.java`). No
 traffic was captured, so none of this has been checked against a live server yet. The implementation is in
 `src/GameServer.Core/Protocol/Login/LoginWire.cs` and `LoginMessages.cs`, with tests in
 `tests/GameServer.Core.Tests/LoginMessageTests.cs`.

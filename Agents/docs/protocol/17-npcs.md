@@ -235,12 +235,12 @@ The [reward rule](https://www.poewiki.net/wiki/Divination_card#Rewards) also app
 Maps, gems, named corruption implicits and naturally corrupted Talisman rewards have separate rules.
 Apocalypse's Corrupted Eyes of the Greatwolf therefore has a corruption implicit; its explicit magnitude doubler remains.
 
-`python scripts/re/divination_cards.py --check` regenerates the card definitions, constraints, members and
+`python F:/LocalExile-RE-Database/scripts/re/divination_cards.py --check` regenerates the card definitions, constraints, members and
 supplemental unique identities from tracked SQL and curated source facts, then compares every managed row.
 `--client-db data/client.db` instead reads an already built client database; it never writes it.
 `--output sql/updates/pending_world/divination_refresh.sql` proposes only differences in a new file.
 The generator does not overwrite merged updates; its source restrictions and ring implicit list are reviewed
-inputs in `scripts/re/divination/sources.py`, with the Path of Building source blob IDs recorded there.
+inputs in `F:/LocalExile-RE-Database/scripts/re/divination/sources.py`, with the Path of Building source blob IDs recorded there.
 
 C→S 0x85 during a talk = Continue → next eligible automatic quest talk, or 0x84 0xff (options);
 otherwise the Gateway answers 0x84 with object 0,
@@ -261,7 +261,7 @@ Availability `0x141e7bb90` also checks context selectors `+0x124/+0x138`, class 
 minimum level `+0x14c`, league lists `+0xbe/+0xd2` and item/special predicates.
 Automatic quest selection conservatively accepts only rows with empty extra lists, null item/flag conditions,
 zero minimum level and native neutral context/league selectors (60 / `0x777`). Other rows retain manual selection.
-The raw evidence and decoded `semantics.json`/`equipment.json` stay under ignored `Tools/re/out/gameplay-captures/`.
+The raw evidence and decoded `semantics.json`/`equipment.json` stay under ignored `F:/LocalExile-RE-Database/Tools/re/out/gameplay-captures/`.
 
 Lilly's "Virtue Gems" rows 950/951 use an account context, outside the generic automatic selector.
 Row 950 finishes league quest flag 1163; Purchase Items (952) requires that flag, in addition to the character unlock.
@@ -406,7 +406,7 @@ completion flags. Other quest scripts are not thereby implemented.
 
 ### Sources and capture limits
 
-The reviewed [community snapshot](../../../scripts/re/vendor-stock/community-stock.json) compares
+The reviewed [community snapshot](../../../F:/LocalExile-RE-Database/scripts/re/vendor-stock/community-stock.json) compares
 [wiki vendor rewards](https://www.poewiki.net/wiki/List_of_vendor_rewards) with
 [PoEDB quest rewards](https://poedb.tw/us/QuestRewards). Only the wiki identifies vendors;
 agreement does not prove unlock timing or 3.29.3b parity. `snapshot.py` can refresh the source comparison;
@@ -415,8 +415,8 @@ display names: third-party translation patches write their text over the English
 
 Original-client memory captures from 2026-11-02 cover one level-91 Luminary (base class Scion).
 Exact league mode and Atlas history were not recorded; Siosa was locked and not captured.
-Raw captures stay under ignored `Tools/re/out/vendor-research/live-2026-11-02/`.
-The capture/decoder helpers live in `scripts/re/vendor-stock/`.
+Raw captures stay under ignored `F:/LocalExile-RE-Database/Tools/re/out/vendor-research/live-2026-11-02/`.
+The capture/decoder helpers live in `F:/LocalExile-RE-Database/scripts/re/vendor-stock/`.
 Stream reader `0x140df9ed0` sets `+0x252` on short reads: discard that attempt and retain the successful retry.
 
 ### Presentation and item identity
@@ -426,7 +426,7 @@ Goods scan columns before rows. Equipment sorts by width descending, height desc
 supplies follow in shop order. Kirac places Unmaking at (0,0), the scarab at (0,1), then maps by ascending tier.
 Generated equipment rolls are observations, not fixed stock templates.
 
-[Gem layout groups](../../../scripts/re/vendor-stock/gem-layout.json) preserve captured ordering and row breaks.
+[Gem layout groups](../../../F:/LocalExile-RE-Database/scripts/re/vendor-stock/gem-layout.json) preserve captured ordering and row breaks.
 Campaign vendors mix colours/supports. Lilly separates them into seven sections; blue active gems overflow,
 producing eight tabs with 79, 54, 92, 53, 103, 10, 66 and 2 items.
 Locked groups consume no space. Other classes append uncaptured gems by level/base row;

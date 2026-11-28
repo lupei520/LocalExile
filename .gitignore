@@ -10,10 +10,20 @@ PathOfExile*.exe
 
 # --- Tools/: third-party programs and analysis outputs stay local; our own tools are source ---
 # Not ours: Ghidra, JDK, ooz's npm packages, the client backup, the Ghidra project (built from the client binary)
-# and Tools/re/out (decompiled client code). See Agents/docs/re/tooling.md for how to set them up.
+# and the decompiled client code — the last three live in the reverse-engineering project now.
+# See Agents/docs/re/tooling.md for how to set them up.
 /Tools/*
 !/Tools/PoEDataExtractor/
 !/Tools/ooz/
+
+# --- Generated views of the reverse-engineering database: rebuilt in the project, never committed ---
+# resource.json, rtti.json and animations.json are whole-table dumps; the two TSVs are the naming queue and the
+# client vocabulary. Their generators and the findings they feed live in F:/LocalExile-RE-Database.
+/Agents/docs/re/resource.json
+/Agents/docs/re/rtti.json
+/Agents/docs/re/animations.json
+/Agents/docs/re/client-vocabulary.tsv
+/Agents/docs/re/naming-queue.tsv
 
 # --- Data extracted from the client, and local secrets ---
 # data/tables (extracted game tables), data/walkability (Frida dumps), data/login-keys.json (server signing key),
@@ -88,9 +98,6 @@ desktop.ini
 # --- Local agent handoff notes ---
 /HANDOFF.md
 /HANDOFF-history.md
-# levelgen's last gate run (the baseline beside it is committed)
-/scripts/re/levelgen/gate-latest.json
-/scripts/re/levelgen/survey-latest.json
-/scripts/re/levelgen/loads-latest.json
+# levelgen's last gate run now lives in the reverse-engineering project, which ignores it there
 
 *.iml

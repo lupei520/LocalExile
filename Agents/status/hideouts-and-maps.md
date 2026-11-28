@@ -78,7 +78,7 @@ Part of [Status](../Status.md); what to build next in this area is in
   league quest flags UnlockedHideouts, HaveHideout, UnlockedMapDevice in the Player component, sent as bit id − 1) and
   owns the Lush Hideout; `/hideout` (C→S 0x16 command 45) and the World panel's Hideout button (C→S 0x17a) take the
   player there (its own instance, seed 1) next to its waypoint;
-  its Waypoint (with HideoutDoodad data), Stash, Nessa and map device come from its decoration (`scripts/re/atlas
+  its Waypoint (with HideoutDoodad data), Stash, Nessa and map device come from its decoration (`F:/LocalExile-RE-Database/scripts/re/atlas
   hideouts` → `data/hideouts.json`); the HUD shows the Edit button;
   the map device can be clicked and opens its window (S→C 0x7b kind 5);
   maps go into its slots (dragged, or Ctrl + clicked: C→S 0x00e4 in and 0x00e5 out, live 2026-11-15), Activate

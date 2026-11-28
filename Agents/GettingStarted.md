@@ -82,13 +82,13 @@ them yourself. Programs go under `Tools\` at the repository root (git-ignored), 
 
 | Tool | Version we used | Where it goes | Used for |
 |---|---|---|---|
-| [Ghidra](https://github.com/NationalSecurityAgency/ghidra/releases) | 12.1.4 (`ghidra_12.1.4_PUBLIC_20260921`) | `Tools\ghidra_12.1.4_PUBLIC_20260921\ghidra_12.1.4_PUBLIC\` | static analysis: decompiling, references, the Java scripts in `scripts/re/ghidra/` |
-| [Microsoft Build of OpenJDK](https://learn.microsoft.com/java/openjdk/download) | 21 (21.0.12.1) | `Tools\jdk-21\` (so `Tools\jdk-21\bin\java.exe` exists) | runs Ghidra |
-| [Frida](https://frida.re) | Python package `frida` | `pip install frida` (or `.venv`, step 9) | live tracing of the client: `scripts/re/frida/*.js`, walk maps |
+| [Ghidra](https://github.com/NationalSecurityAgency/ghidra/releases) | 12.2 (`ghidra_12.2_PUBLIC`) | `F:\LocalExile-RE-Database\Tools\ghidra\ghidra_12.2_PUBLIC\` | static analysis: decompiling, references, the Java scripts in `F:/LocalExile-RE-Database/scripts/re/ghidra/` |
+| [Microsoft Build of OpenJDK](https://learn.microsoft.com/java/openjdk/download) | 21 (21.0.12.1) | `F:/LocalExile-RE-Database/Tools/jdk25\` (so `F:/LocalExile-RE-Database/Tools/jdk25\bin\java.exe` exists) | runs Ghidra |
+| [Frida](https://frida.re) | Python package `frida` | `pip install frida` (or `.venv`, step 9) | live tracing of the client: `F:/LocalExile-RE-Database/scripts/re/frida/*.js`, walk maps |
 | REA (reverse-engineering MCP server), npm package `rea-agents` | 6.5.0 | `npm install -g rea-agents` (needs Node.js, below); check with `rea --version` | lets an AI agent drive Ghidra and Frida; see `.mcp.json` below |
-| [Git for Windows](https://git-scm.com/download/win) (Git Bash) | any | `bash` on PATH | `scripts/re/ghidra/g.sh`. Without it, use the PowerShell runner `scripts/re/ghidra/run.ps1` |
-| Python packages `pefile`, `capstone` | 2024.8.26, 5.0.7 | `pip install pefile capstone` | the helpers in `scripts/re/*.py` (disassembly, string and vtable search) |
-| [Node.js](https://nodejs.org) + npm package `ooz-wasm` | Node 24, ooz-wasm 2.x | Node on PATH; then `cd Tools\ooz; npm install` (also needed to play, see What you need) | Oodle decompression of the game's bundles, for `scripts/re/ggdump`, `scripts/re/atlas` and `Tools/PoEDataExtractor` |
+| [Git for Windows](https://git-scm.com/download/win) (Git Bash) | any | `bash` on PATH | `F:/LocalExile-RE-Database/scripts/re/ghidra/g.sh`. Without it, use the PowerShell runner `F:/LocalExile-RE-Database/scripts/re/ghidra/run.ps1` |
+| Python packages `pefile`, `capstone` | 2024.8.26, 5.0.7 | `pip install pefile capstone` | the helpers in `F:/LocalExile-RE-Database/scripts/re/*.py` (disassembly, string and vtable search) |
+| [Node.js](https://nodejs.org) + npm package `ooz-wasm` | Node 24, ooz-wasm 2.x | Node on PATH; then `cd Tools\ooz; npm install` (also needed to play, see What you need) | Oodle decompression of the game's bundles, for `F:/LocalExile-RE-Database/scripts/re/ggdump`, `F:/LocalExile-RE-Database/scripts/re/atlas` and `Tools/PoEDataExtractor` |
 | [dat-schema](https://github.com/poe-tool-dev/dat-schema) `schema.min.json` | release matching 3.29 | already in the repository: `data\schema\schema.min.json` (MIT, see `data\schema\LICENSE`) | column layouts of the game's `.datc64` tables, for `Tools/PoEDataExtractor` |
 | LibGGPK3 (NuGet) | 2.7.5 | restored by `dotnet build` | reads `Content.ggpk` and its bundles |
 
@@ -96,10 +96,10 @@ One-time Ghidra setup, after Ghidra, the JDK and `Client\Game.exe` are in place 
 executable is large):
 
 ```powershell
-.\scripts\re\ghidra\import.ps1
+.\F:/LocalExile-RE-Database/scripts/re/ghidra\import.ps1
 ```
 
-It creates `Tools\ghidra-projects\poe3293`, which `scripts/re/ghidra/g.sh` and `run.ps1` open read-only.
+It creates `F:/LocalExile-RE-Database/Tools/ghidra-projects\Game3293`, which `F:/LocalExile-RE-Database/scripts/re/ghidra/g.sh` and `run.ps1` open read-only.
 
 For an AI agent, register REA as an MCP server in `.mcp.json` at the repository root (git-ignored, because the paths are
 specific to your PC):
@@ -112,8 +112,8 @@ specific to your PC):
       "command": "cmd",
       "args": ["/c", "rea", "--mcp"],
       "env": {
-        "GHIDRA_INSTALL_DIR": "<repo>\\Tools\\ghidra_12.1.4_PUBLIC_20260921\\ghidra_12.1.4_PUBLIC",
-        "JAVA_HOME": "<repo>\\Tools\\jdk-21",
+        "GHIDRA_INSTALL_DIR": "F:\\LocalExile-RE-Database\\Tools\\ghidra\\ghidra_12.2_PUBLIC",
+        "JAVA_HOME": "F:\\LocalExile-RE-Database\\Tools\\jdk25",
         "REA_ANALYSIS_PROVIDER": "ghidra",
         "REA_GHIDRA_STARTUP_TIMEOUT_MS": "3600000"
       }
@@ -122,7 +122,7 @@ specific to your PC):
 }
 ```
 
-Never put these tools, their outputs (`Tools\re\out`, the Ghidra project) or game files in a commit. The `.gitignore`
+Never put these tools, their outputs (`F:/LocalExile-RE-Database/Tools/re/out`, the Ghidra project) or game files in a commit. The `.gitignore`
 already keeps them out.
 
 ## 1. Clone and build
@@ -449,7 +449,7 @@ all for an issue ([debugging](docs/dev/debugging.md)).
 | `HNC mask not found` in `live-gateway.err` | the extracted client constants are not an allowed build's | use an allowed client build (rule 6) and let `live.ps1` extract again |
 | Spawn in the sea or off the map | an area the server does not generate, with no walk map yet | use `-Walkmaps` (step 9) and enter the area again |
 | `walkmaps: permission denied` | client and Python run at different privilege levels | run both as the same user, not one as administrator |
-| The client closes or crashes by itself | usually a message the server sent wrong or left out | read the `DISCONNECT` line and the `last … packet(s)` block above it in `live-gateway.log`; attach `scripts/re/frida/trace-crash.js` and reproduce; report it with `scripts\dev\bugreport.ps1` ([debugging](docs/dev/debugging.md)) |
+| The client closes or crashes by itself | usually a message the server sent wrong or left out | read the `DISCONNECT` line and the `last … packet(s)` block above it in `live-gateway.log`; attach `F:/LocalExile-RE-Database/scripts/re/frida/trace-crash.js` and reproduce; report it with `scripts\dev\bugreport.ps1` ([debugging](docs/dev/debugging.md)) |
 | Windows Firewall prompt | should not happen (servers bind to 127.0.0.1) | if it does, deny: nothing needs outside access |
 
 ## Configuration

@@ -9,12 +9,12 @@ Unknowns do not automatically authorize another reverse-engineering round.
 Run from repository root with Python 3 and Node.js:
 
 ```powershell
-python scripts/re/projectiles/verify_delivery.py
+python F:/LocalExile-RE-Database/scripts/re/projectiles/verify_delivery.py
 ```
 
 This runs the three scalar references, explicit public vectors, synthetic capture/analyzer tests and mocked
 probe tests without reading a client, attaching a process or using game data.
-Individual commands and vector provenance are in [the tools README](../../../../scripts/re/projectiles/README.md).
+Individual commands and vector provenance are in [the tools README](../../../../F:/LocalExile-RE-Database/scripts/re/projectiles/README.md).
 
 | Evidence | What can be checked | What is not established |
 |---|---|---|
@@ -24,7 +24,7 @@ Individual commands and vector provenance are in [the tools README](../../../../
 | Observation / O | Exactly the cited capture/client/version/inputs | All skills, modes or server packet choices; there is no new recording in this delivery |
 | Project source / L | Behavior at the stated LocalExile source revision | Official behavior or an executable fact |
 
-The sanitized [evidence receipt](../../../../scripts/re/projectiles/fixtures/evidence-receipt.json) records selected
+The sanitized [evidence receipt](../../../../F:/LocalExile-RE-Database/scripts/re/projectiles/fixtures/evidence-receipt.json) records selected
 private audit source hashes and case boundaries without copying game instructions or the ancestor harness graph.
 Checking that receipt is not re-executing those instructions.
 Most deep joins remain S/E reference evidence rather than self-contained public native replay tests.

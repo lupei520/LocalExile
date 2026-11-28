@@ -69,7 +69,7 @@ The other inventory messages: 0xc1 (case 0x36, `0x141d65d90` → `0x141d65a40`, 
 
 ## 3. Inventories.dat (3.29.3b, `Data/Inventories.datc64`, 117 rows × 43 bytes)
 
-Dumped with `scripts/re/ggdump`. The row layout: u64 Id string offset, u32 kind, u32 width, then 2 flag bytes, u8
+Dumped with `F:/LocalExile-RE-Database/scripts/re/ggdump`. The row layout: u64 Id string offset, u32 kind, u32 width, then 2 flag bytes, u8
 height, …. Rows 0–15 are the character's own inventories (main, equipment, flasks, cursor, map, weapon swap).
 
 | Row | Id | Kind | WxH | Row | Id | Kind | WxH |
@@ -167,7 +167,7 @@ its region, so the server refuses an item outside its tab. Ctrl + click with the
 u32 item id, u8, u8), handled by the Allflame module: into the item's tab (Sulphur onto its stacks first) or out to
 the main inventory.
 
-## 4. S→C 0x3d: passive slots
+## 4. S→C 0x3d: Atlas passive tree presets
 
 Dispatcher case 0x11. Class `0x1435e6708` (0x38 bytes, ctor `0x1421a5480`), write `0x1421a54b0`.
 

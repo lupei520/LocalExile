@@ -156,7 +156,7 @@ its own copy of the player's walk, and since 2026-10-21 that copy is the client'
 to whole cells on every re-order, walked through NPCs and refused detours the client takes.
 
 **The client's pathfinder** (`0x141e50f90`, from the Pathfinding component's MoveTo `0x141e81c20` → `0x141e82010` →
-`0x141e52690`). Arguments seen (Frida, `scripts/re/frida/trace-movement.js`): a Move click or a monster's move has
+`0x141e52690`). Arguments seen (Frida, `F:/LocalExile-RE-Database/scripts/re/frida/trace-movement.js`): a Move click or a monster's move has
 precision 1, min and max range 0, tolerance −1, no phasing; a walk up to an object to use it has max range = the
 object's size + 3 and tolerance = its size (an NPC, size 4: 7 and 4; the stash, 2: 5 and 2; a waypoint, 5: 8 and 5).
 
@@ -231,7 +231,7 @@ ticks (the rest are counter resets), the rescale on 575 of 575 clicks. Speed (`0
 (`+0x548`, `base_speed` 37 for the player, times the Actor's run-speed roll `+0x1a8`) × (1 + `movement_velocity_+%`
 / 100) × (1 + stat 0xce6 / 100), capped by stat 0x44f.
 
-**The lockstep tick** (live 2026-11-03, `scripts/re/frida/trace-lockstep-tick.js` on a bow pack fight). On a
+**The lockstep tick** (live 2026-11-03, `F:/LocalExile-RE-Database/scripts/re/frida/trace-lockstep-tick.js` on a bow pack fight). On a
 lockstep client the walk above runs per server frame. The world update (`0x14218a2a0`) runs each queued frame through
 `0x14218a650` with the frame's length as float seconds (33 ms → 0.033f); that walks the object tree (`+0xa28`, keyed by
 object id) in ascending id and, per object (`0x14218aff0`; ids with the top bits `0xc0000000` afterwards, through
@@ -316,7 +316,7 @@ to 1.05 is the band measured), then (−5, 10), (0, 10), (−30, 15), (−5, 8),
 and walks its estimate at that speed (the Gateway's create log prints the speed and the roll). Checked live
 2026-11-03 (the lockstep tick trace, each walker's step times): four Drowned walked at 8.16, 7.92, 7.60 and 7.84
 cells/s, the Gateway's rolls of +2, −1, −5 and −2 % for them; Hungry Corpses at 8.000, Sand Spitters at 20.000, the
-player at 37.000. `scripts/re/frida/trace-movement.js` prints each monster's seed words, range and multiplier.
+player at 37.000. `F:/LocalExile-RE-Database/scripts/re/frida/trace-movement.js` prints each monster's seed words, range and multiplier.
 Equal bounds skip the random draw but retain that percent (`0x141ea3562` → `0x141ea3572`–`0x141ea3589`).
 The extracted nonzero cases are AbyssCurseBot/AbyssDebuffBot (30/30, factor 1.30) and SareshFleshPillar
 (−20/−20, factor 0.80). `MonsterSpeedRoll.Percent` preserves these fixed values; zero/zero remains zero.
@@ -516,10 +516,10 @@ Lockstep and negative-sequence server actions retain their full replies. This do
 movement or collision drift is resolved.
 
 **Measuring it.** `Game_TRACE=sync` logs the server's estimates every 50 ms, `scripts/dev/sync_drive.py` plays a session
-client with real mouse input through `scripts/re/frida/drive-input.js` and records where the client has every object
-(`trace-sync.js`), and `scripts/re/sync_report.py` compares them. The bridge's `move` is no use for this: it only writes
+client with real mouse input through `F:/LocalExile-RE-Database/scripts/re/frida/drive-input.js` and records where the client has every object
+(`trace-sync.js`), and `F:/LocalExile-RE-Database/scripts/re/sync_report.py` compares them. The bridge's `move` is no use for this: it only writes
 a 0x25, so the client predicts nothing. `skill-clicks` plays the skill on the right button or a key, and
-`scripts/re/frida/trace-monster-actions.js` shows when the client takes, starts and stops other actors' actions.
+`F:/LocalExile-RE-Database/scripts/re/frida/trace-monster-actions.js` shows when the client takes, starts and stops other actors' actions.
 
 
 ### Living actor clearance

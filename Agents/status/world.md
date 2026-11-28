@@ -46,15 +46,15 @@ Part of [Status](../Status.md); what to build next in this area is in
   Library's into The Archives; Acts 7–10: The Ashen Fields' way north, The Harbour Bridge's into Act 9, Sin's portal
   home from The Feeding Trough; checked offline, not yet with the client on the modules).
   Other areas use the walk-map recorder's capture and the atlas.
-  The offline audit `scripts/re/exits` checks every generated area at several seeds (`--quests`: with the act tables,
+  The offline audit `F:/LocalExile-RE-Database/scripts/re/exits` checks every generated area at several seeds (`--quests`: with the act tables,
   so the gated disabled exits too);
   verified town ↔ The Coast ↔ The Tidal Island and The Coast ↔ The Mud Flats; area change through them;
   Repeated connections between the same two areas retain the selected entrance in both directions.
   Ctrl+click opens the Instance Manager (list, join, create); `/goto <area>`.
   Old-area stat and recovery writers retire before their socket closes and cannot replace current equipment qualification.
   Native requirement removal/restoration, four town/Coast transfers, spell payment, ES recovery and relog controls pass.
-  Code: Gateway (`AreaTransitionCatalog.cs`), `AreaExits.cs`, `scripts/walkmaps`, `scripts/re/atlas`,
-  `scripts/re/exits`, Auth's instance registry.
+  Code: Gateway (`AreaTransitionCatalog.cs`), `AreaExits.cs`, `scripts/walkmaps`, `F:/LocalExile-RE-Database/scripts/re/atlas`,
+  `F:/LocalExile-RE-Database/scripts/re/exits`, Auth's instance registry.
   Docs: [08](../docs/protocol/08-area-transitions.md) §8, [09](../docs/protocol/09-area-change.md).
 - Arrival points: entering through an exit (or `/goto`) puts the player next to the exit back;
   The Twilight Strand → Lioneye's Watch arrives at the town's `entrance1`; in a generated layout a one-way entrance
@@ -205,7 +205,7 @@ Part of [Status](../Status.md); what to build next in this area is in
   transitions and waypoints (`AreaObjects.cs`: the tiles' objects, and a room's `Waypoint` line where no tile places
   one, as The Ledge's `waypoint.arm`).
   1669 of the 1671 seed-1 traces match the client in tile hash, both grids, every random draw the port makes and every doodad,
-  and 2884 of the 2886 loads the 3.29.3 client logged match by tile hash (`scripts/re/levelgen/gate.ps1`); of the 118
+  and 2884 of the 2886 loads the 3.29.3 client logged match by tile hash (`F:/LocalExile-RE-Database/scripts/re/levelgen/gate.ps1`); of the 118
   loads the client itself failed to generate, the port fails 112 the same way (115 expected once the gate reruns:
   the Sanctum Cellar, Nave and Vaults now fail as the client does). The 34 areas the client cannot
   generate at seed 1 (and that need no server data) were toured at random seeds the port generates: all 73 loads match.
@@ -216,7 +216,7 @@ Part of [Status](../Status.md); what to build next in this area is in
   The Gateway generates them (`server_level_areas`); a live capture of each (2026-11-19, a one-room chart and a 3 × 3
   Voyage) matches the port in walk and projectile grids, cell heights and doodads
   (`levelgen walk`, `heights`, `doodads`).
-  An unattended tour of every WorldAreas row with a topology (2026-10-27, `scripts/re/levelgen/tourloop.py`, which
+  An unattended tour of every WorldAreas row with a topology (2026-10-27, `F:/LocalExile-RE-Database/scripts/re/levelgen/tourloop.py`, which
   restarts and logs in the client by itself) left 234 of the 1932 rows with no client-side level to match: 17 without a
   topology, 202 that need data from the server (Incursion temples, Delve cells and biomes, Heist contracts, Synthesis
   memories, the Sanctum floors, the Deepwater grid; they come with each league's server side, see the
@@ -237,7 +237,7 @@ Part of [Status](../Status.md); what to build next in this area is in
   doodads, rooms and quest tile objects the monster points and a1 quests are fitted to, need no capture.
   Entering any other area tells the player it is generated on the client and not supported by the server yet.
   The client's stages after the doodads (mesh variation, ground clutter, critters) are client-only and not ported.
-  Code: `GameServer.Data/Terrain/Generation`, `scripts/re/levelgen`.
+  Code: `GameServer.Data/Terrain/Generation`, `F:/LocalExile-RE-Database/scripts/re/levelgen`.
   Docs: [re/011](../docs/re/011-level-generation.md).
 - **The Labyrinth's day layout.** The Gateway builds the day's layout as the client does (sections, rooms,
   connections and secrets: 168 client layouts match) and gives each room its LabyrinthAreas area as the official
@@ -248,7 +248,7 @@ Part of [Status](../Status.md); what to build next in this area is in
   The secret rooms' objects (hidden doors, the Gauntlet's end) are not created yet. Izaro's three arenas
   (`1_Labyrinth_boss_1`, `1_Labyrinth_boss_2`, `2_Labyrinth_boss_2_end`) are listed by hand in the world update's
   area list: the level snapshot drops them, and without a row the room is never built (live, three seeds each: the
-  room generates and places its three Izaros). Their furniture is in the room data: `scripts/re/atlas room-points`
+  room generates and places its three Izaros). Their furniture is in the room data: `F:/LocalExile-RE-Database/scripts/re/atlas room-points`
   keeps a room that carries one of `Metadata/Terrain/Labyrinth/Objects/` (`RoomFile.IsLabyrinthObject`, a prefix
   `IsQuestObject` does not name), so the file has 249 more rooms — the 30 boss rooms among them — with the arena
   doors, boss markers and teleport markers an area places; `object-types` names those types and, by name from the

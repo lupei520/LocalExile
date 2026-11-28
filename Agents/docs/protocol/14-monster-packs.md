@@ -114,7 +114,7 @@ and the bonfire rooms (`bonfire1`–`6.arm`, scattered by the master's `FillTile
 
 So:
 
-1. `scripts/re/atlas` with `room-points` writes `data/room-points.json`: per area, the rooms of its RoomSet and
+1. `F:/LocalExile-RE-Database/scripts/re/atlas` with `room-points` writes `data/room-points.json`: per area, the rooms of its RoomSet and
    FillTiles that have boss points (below) or `%area%-…` points, with the points and the room's doodads (room
    cells). The room sets of the sub-graphs a graph embeds (nodes tagged `graph`, a graph file or a FileGroups group)
    count too: The Upper Prison's graph is only two sub-graphs, "Prison" and "Warden" (Brutus), and The Cavern of

@@ -89,7 +89,7 @@ A `.hideout` file is JSON (UTF-8 with BOM) whose `doodads` object **repeats keys
 | `r` | rotation, 65536 = a full turn |
 | `fv` | variation: index into `Variation_AOFiles` |
 
-`dotnet run --project scripts/re/atlas -- Client/Content.ggpk hideouts` writes every hideout's decoration to
+`dotnet run --project F:/LocalExile-RE-Database/scripts/re/atlas -- Client/Content.ggpk hideouts` writes every hideout's decoration to
 `data/hideouts.json` (game data, git-ignored; 103 hideouts, 14 150 doodads). The Gateway's `HideoutCatalog` resolves the
 hashes. The Lush Hideout's: Stash (230, 364), Waypoint (218, 335, `waypointcore_forest.ao`), Crafting Bench (251, 351),
 Map Device (449, 460; moved to (257, 283), the user's pick), lockers, the masters' spot (218..223, 325), and decorations.

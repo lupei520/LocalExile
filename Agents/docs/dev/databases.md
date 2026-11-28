@@ -13,6 +13,7 @@ Every database is a SQLite file under `data/` (git-ignored), created and brought
 | `characters.db` | character saves, stashes and their items as tables ([saves](../saves.md)), the login character list, friends, deleted characters | Gateway, Auth, Host | `Game_CHARACTERS_DB` |
 | `client.db` | the client's 941 tables (`Mods`, `Stats`, `WorldAreas`, ...), untouched rows plus our corrections | Gateway, Auth | `Game_CLIENT_DB` |
 | `world.db` | the game content: settings, unique weights, catalogues, drop tables, roll range and limit overrides | Gateway | `Game_WORLD_DB` |
+| `re.db` | what the client does: its symbols, addresses, messages, component classes, the flows it runs through and the work still open ([reverse-engineering database](re-database.md)) | the reverse-engineering tools; no server opens it | none |
 
 A connection to the player databases opens `characters.db` and attaches `auth.db` as `auth`, so a query names a table of
 either without its database. Rows that must be written together live in one file: a transaction across both files is
@@ -146,6 +147,20 @@ parse, a setting out of range) fails the reload and the previous snapshots stay.
 Ruthless shares world.db. Where Ruthless content differs from the normal game, a table gets a `ruthless_<table>` twin
 (or a `ruthless_` column, like `unique_weights.ruthless_weight`) when the first difference needs one, created and filled
 from `sql/updates/ruthless/` (pending: `pending_ruthless/`), which applies with the world updates in name order.
+
+## re.db
+
+What the client does, as rows: its symbols and their addresses per build, its messages and their wire layouts, the
+component classes it registers, the flows it runs through, and the work still open on each question
+([reverse-engineering database](re-database.md)). No server opens it; the reverse-engineering tools do.
+
+It is not one of this repository's databases: it lives with its schema and its tools in the reverse-engineering
+project **`F:/LocalExile-RE-Database`**, and it is compiled from the documents here. The SQL there holds the
+**schema only**: a table is added by a new file in `sql/base/re/`, and a change to one is a new file in
+`sql/updates/pending_re/`; the rows are never written by hand. `python -I F:/LocalExile-RE-Database/scripts/re/re_db.py build` rebuilds the
+file from the schema and fills it from the documents, the JSON sidecars and the server's own code, so a fact lives
+in one place and the database cannot drift away from it. The client tables (`object_types` and the other generated
+tables) stay in `client.db`: re.db holds what the code does, not what the `.ot` files declare.
 
 ## Migrating data/saves.db
 

@@ -33,7 +33,7 @@ Part of [Status](../Status.md); what to build next in this area is in
   scattered set on top of them (#668). The scattered packs stand only on cells the arrival can walk to, so the pockets
   a generated map's walk map walls off from the entrance get none: a pack standing in one was a monster the area
   counted and nobody could reach or kill.
-  Code: `MonsterPacks.cs`, Gateway (`PopulateArea`), `scripts/walkmaps`, `scripts/re/atlas room-points`.
+  Code: `MonsterPacks.cs`, Gateway (`PopulateArea`), `scripts/walkmaps`, `F:/LocalExile-RE-Database/scripts/re/atlas room-points`.
   Docs: [14](../docs/protocol/14-monster-packs.md).
 - The map overlay's "X monsters remain" line: S→C 0x1a0 carries living hostile monsters, including dormant enemies,
   excluding friendly summons and corpses. Shared-instance updates follow entry, kills, spawns and removals; emerging
@@ -72,7 +72,7 @@ Part of [Status](../Status.md); what to build next in this area is in
   GGG's server sends it too, but with the monster action's own sequence and skill index 2, where we send 0xffff and 0
   (Sand Spitters, live capture 2026-10-30; [11-skills §17](../docs/protocol/11-skills.md#17-live-reference-ranged-attacks-on-gggs-servers)).
   A level 1 Sand Spitter hits for 5–7 here and a constant 4 on live (5 on a crit); the cause is not known.
-  Code: `HitReaction.cs`, `MonsterCatalog.TakeHit`, Gateway (`SendMonsterFlinch`), `scripts/re/monster_takehit.py` →
+  Code: `HitReaction.cs`, `MonsterCatalog.TakeHit`, Gateway (`SendMonsterFlinch`), `F:/LocalExile-RE-Database/scripts/re/monster_takehit.py` →
   `data/monster-takehit.json`.
   Docs: [11](../docs/protocol/11-skills.md).
 - Magic and rare monsters roll their mods from Mods.dat (monster domain, spawn weights by the monster's tags, level,
@@ -326,7 +326,7 @@ Part of [Status](../Status.md); what to build next in this area is in
   checks use that speed; equal bounds retain their fixed percent rather than defaulting to zero.
   The range, the generator and the key order come from the decompile and pass the tests; whether the key's type word
   is the 0x2bb type hash, and so whether the exact value matches the client's, is not checked live yet
-  (`scripts/re/frida/trace-movement.js` prints each monster's seed words, range and multiplier).
+  (`F:/LocalExile-RE-Database/scripts/re/frida/trace-movement.js` prints each monster's seed words, range and multiplier).
   Code: `MonsterSpeedRoll.cs`, `AnimationVariantSelector.cs`, `MonsterCatalog.cs`, Gateway (`SpawnMonster`).
   Docs: [07](../docs/protocol/07-latency-visibility-movement.md) §5 ("Monsters on the client").
 - Monster mods' accuracy (of the Marksman, of Precision): the monster's accuracy is raised in its swing, but only the

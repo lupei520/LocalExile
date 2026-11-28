@@ -11,7 +11,7 @@ Re-derived independently; supersedes the H2.1 "TLS/HTTP2 login" hypothesis in 00
   list, etc. all ride this one connection.
 - `Game.exe` (3.29.3b, sha256 78a0e227...48d5) strings: libcurl (HTTP/S, used by
   the *patcher*), Schannel, Crypto++ (RTTI `CryptoPP::Integer` present). No login URLs.
-- Code anchors (image base 0x140000000), found with `scripts/re/xr.py`:
+- Code anchors (image base 0x140000000), found with `F:/LocalExile-RE-Database/scripts/re/xr.py`:
   - `Async connecting to` xref `0x1421447a0`
   - `Got Instance Details from login server` xref `0x140d57134`
   - `Connecting to instance server` xref `0x14214ea9e`
@@ -26,5 +26,5 @@ Re-derived independently; supersedes the H2.1 "TLS/HTTP2 login" hypothesis in 00
 
 ## Tooling status
 - REA's Ghidra auto-analysis of the 79 MB exe exceeds 1 h (provider_timeout). Use the
-  persisted headless project through `scripts/re/ghidra/run.ps1` (project `Tools/ghidra-projects/poe3293`).
-- Fast static helpers: `scripts/re/xr.py <string>` (xrefs), `scripts/re/dis.py <va> [before] [len]`.
+  persisted headless project through `F:/LocalExile-RE-Database/scripts/re/ghidra/run.ps1` (project `F:/LocalExile-RE-Database/Tools/ghidra-projects/Game3293`).
+- Fast static helpers: `F:/LocalExile-RE-Database/scripts/re/xr.py <string>` (xrefs), `F:/LocalExile-RE-Database/scripts/re/dis.py <va> [before] [len]`.

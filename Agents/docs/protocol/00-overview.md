@@ -82,6 +82,40 @@ sequenceDiagram
 Older notes: `Agents/docs/re/003`–`004` predate the login work and contain errors (for example "login is HTTPS"). `Agents/docs/re/007`–`010`
 are the working notes these documents were consolidated from. When they disagree, these documents are newer.
 
+## The evidence files, and what their columns mean
+
+`Agents/docs/protocol/c2s.json` and `schema.json` are generated from the client's own classes. Two of
+`c2s.json`'s columns have a meaning that is not obvious from their names, and reading them the
+obvious way is wrong:
+
+**`vtable` is the message class's vtable *base*.** The class has four slots:
+
+| slot | is |
+|---|---|
+| base + 0x00 | scalar deleting destructor |
+| base + 0x08 | the **writer** (what goes on the wire) |
+| base + 0x10 | the reader (what the client expects back) |
+| base + 0x18 | copy factory |
+
+So a writer's address is `vtable + 8`, not the column's value. Verified against 369 of 369 rows in the
+2026-11-27 run.
+
+**`fixed` counts bytes in code order, and counts a loop once.** It excludes a trailing compact integer
+and a trailing wide string, whose length is in the message. It agrees with the writer for 63 of 68
+messages; for the other five the writer's constant and the real size differ, and the reason is in each
+case a count that the column does not multiply out:
+
+| id | writer | `fixed` | real | why |
+|---|---|---|---|---|
+| `0x0015` | `0x141f97a10` | 7 | 5 | `u16 id`, a wide-string char count, an item count, then `2×chars + 4×count`; 7 counts the two count fields |
+| `0x001b` | (writer A) | 7 | 7 | the last field is not a plain `u32`: 14 bits of `this+0x10` merged with 18 bits of HNC state, swapped as one word |
+| `0x00d3` | `0x141f9d7d0` | 8 | 6 | `u16 id`, BE `u16`, two bytes, an element count, then 2 bytes per element; 8 = 6 + one element |
+| `0x00e1` | `0x141f9e240` | 14 | 11 | `u16 id`, BE `u32`, a flag byte, two bytes, a count, then 3 bytes per element; 14 = 11 + one element |
+| `0x028f` | `0x141fa49e0` | 6 | 7 | `u16 id`, a byte, two 1-byte array lengths, two bytes; the array lengths are what the column misses |
+
+The layouts behind these numbers are in [31-unread-client-messages.md](31-unread-client-messages.md),
+and the run that produced them is in [`../re/cloud-naming-2026-11-27/`](../re/cloud-naming-2026-11-27/).
+
 ## Conventions
 
 - **Message framing** (login and instance): `u16 id` big-endian, then fields, no length prefix and no terminator. A
@@ -89,7 +123,7 @@ are the working notes these documents were consolidated from. When they disagree
 - **Message fields are big-endian. The 0x2bb component blob is little-endian** (it is read with memcpy).
 - `+0x…` means a field offset inside the client object named in context (message object, component, instance client).
   Message objects store `u16 id` at `+8` and fields from `+0x10`.
-- "Case N" means a case of the instance dispatcher's switch, which is not the message id. `scripts/re/dispatch_ids.py`
+- "Case N" means a case of the instance dispatcher's switch, which is not the message id. `F:/LocalExile-RE-Database/scripts/re/dispatch_ids.py`
   maps ids to cases.
 - Code: `src/GameServer.Core/Protocol/Login/*`, `src/GameServer.Core/Protocol/Instance/*`,
   `src/GameServer.Core/Protocol/Patch/*`, servers in `src/GameServer.{Auth,Gateway,Patch}`. Tests in

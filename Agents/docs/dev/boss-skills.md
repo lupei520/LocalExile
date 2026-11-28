@@ -23,7 +23,7 @@ damage run on two different clocks.
   2026-11-13). A skill with its own clip plays the clip whole.
 - The effect's lifetime is a third number: the client reads the virtual `skill_effect_duration` (key `0x168`), not
   `base_skill_effect_duration` — [11-skills](../../docs/protocol/11-skills.md) §4, and
-  `scripts/re/frida/dump-effect-duration.js`. Sending only the base stat leaves the effect's lifetime unset.
+  `F:/LocalExile-RE-Database/scripts/re/frida/dump-effect-duration.js`. Sending only the base stat leaves the effect's lifetime unset.
 - The boss is busy for the whole of it. A skill that owns the ground for three seconds holds the monster's action
   for the charge *and* the burn, or the next skill overlaps it.
 
@@ -113,7 +113,7 @@ In this order, because each step rules out the previous one's failure:
 2. the real client: `scripts/dev/probe.py` (one frame), `scripts/dev/shot.py` (a filmstrip), `scripts/dev/boss_test.py`
    (a fight with the actions aligned to the frames). Frames show the action, the projectiles, the effect and the life
    bar; the log shows who sent which skill, when, and what it did.
-3. the client's own idea of the skill: Frida under `scripts/re/frida/` (`trace-actions.js` for the action,
+3. the client's own idea of the skill: Frida under `F:/LocalExile-RE-Database/scripts/re/frida/` (`trace-actions.js` for the action,
    `dump-effect-duration.js` for `0x168`/`0x157`).
 4. the test suites (Gateway, Core, Data) — they only keep the change from regressing.
 

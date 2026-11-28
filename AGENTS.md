@@ -47,14 +47,20 @@ description. The details are in [modules](Agents/docs/dev/modules.md) and [mods]
   (`-Session`; checkouts' servers side by side need `-PortBase`: [live testing](Agents/docs/dev/live-testing.md)).
   Any other launch contacts the official patch servers and can update the client, which breaks the setup.
 - **Only the client builds in `src/GameServer.Core/Protocol/ClientBuilds.cs` run; any other is refused.** A new Path
-  of Exile patch becomes a row only when `scripts/re/port/compare_builds.py` and the table comparison show the same
+  of Exile patch becomes a row only when `F:/LocalExile-RE-Database/scripts/re/port/compare_builds.py` and the table comparison show the same
   code and data and a live run passes ([tooling](Agents/docs/re/tooling.md) §11). A build that differs needs a port.
   Never loosen the check, and never add a row without that evidence in the pull request.
 - **Addresses in the docs and scripts are the 3.29.3c release's** (build 327984). Code addresses and message ids hold
   for every allowed build; addresses of data (globals, vtables, strings) do not. A script that reads the running
   client finds a global through an instruction that uses it (`globalAt` in `scripts/dev/client-control.js`), or
-  lists where it sits in each later build (`MOVED` in `scripts/re/frida/common.js`, from
+  lists where it sits in each later build (`MOVED` in `F:/LocalExile-RE-Database/scripts/re/frida/common.js`, from
   `compare_builds.py --data-map`). Never write a later build's data address into a doc or a script as the release's.
+- **Use the `localexile-re-database` skill for anything that touches the reverse-engineering database**
+  (`.dsh/skills/localexile-re-database/SKILL.md`, in this repository). It holds the discipline: the
+  database is a derived view of the documents under `Agents/docs/`, every conclusion carries its
+  source, evidence is graded in four levels, a name says what a thing is and never where it is, and
+  a change to a document must pass `python -I scripts/re/re_db.py check` and `golden` before it is
+  called done. Read it before you query, name or change anything there.
 - **Run commands from the repository root.**
 - **Keep production game-data paths relative to the repository root (`data/`).** Do not add parent-directory
   searching, an absolute `DataFolder`, or catalog-path changes to accommodate tests or one machine.
@@ -77,7 +83,8 @@ description. The details are in [modules](Agents/docs/dev/modules.md) and [mods]
 - **Do not add automatic client-archive writes to standard startup.** Feature-specific client data changes need
   separate maintainer review; keep read-only extraction separate from any explicit client maintenance tool.
 - **Never commit game files or third-party programs:** `Client/`, `data/` (except `data/schema/`), Ghidra, the JDK,
-  `Tools/ghidra-projects`, `Tools/re/out` (decompiled client code). `.gitignore` keeps them out; do not force-add.
+  the Ghidra project and the decompiled client code. The last three live in the reverse-engineering project
+  (`F:/LocalExile-RE-Database`), which ignores them itself; `.gitignore` keeps them out here; do not force-add.
   The one exception is the client tables as SQL in `sql/` (the cMaNGOS way), written only by `scripts/dev/client-sql.ps1`.
 - **Never commit secrets:** generated keys (`data/login-keys.json`, `data/instance-secret.bin`), accounts, or
   credentials of the official services.
@@ -108,6 +115,6 @@ description. The details are in [modules](Agents/docs/dev/modules.md) and [mods]
   gathers, and give its measurement in the pull request.
 - **Tests:** only Gateway tests, in `tests/GameServer.Gateway.Tests`; modules have no tests. A PR adds at most 2 tests. A test never waits on
   real time: no sleeps, no realtime delays. `dotnet test tests/GameServer.Gateway.Tests` and the Core and Data suites stay passing.
-- **Level generator changes pass `scripts/re/levelgen/gate.ps1`** before they are committed (nothing lost against
-  `gate-baseline.json`; `-Save` and commit the new baseline). Run levelgen through `scripts/re/levelgen/lg.ps1`, not
+- **Level generator changes pass `F:/LocalExile-RE-Database/scripts/re/levelgen/gate.ps1`** before they are committed (nothing lost against
+  `gate-baseline.json`; `-Save` and commit the new baseline). Run levelgen through `F:/LocalExile-RE-Database/scripts/re/levelgen/lg.ps1`, not
   `dotnet run` ([re/011](Agents/docs/re/011-level-generation.md) §8).

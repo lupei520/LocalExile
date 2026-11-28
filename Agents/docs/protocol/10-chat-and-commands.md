@@ -322,7 +322,7 @@ Sent, in order: **0x20** (once per variety and level on a connection), **0x2bb**
   the client builds it from `kitavafinal.ot`, which has no Transitionable; sent with Kitava1's list, the extra byte was
   read as the task count and the client stopped on "Buffer Underflow" (live 2026-10-30). 17 varieties have an own type
   that serialises differently (Kitava2/3/Final, BlackDeathMaligaro, Atziri2 …). The Gateway knows each type's list and
-  data from `data/object-types.json` (`python -I scripts/re/ot_components.py --all --json data/object-types.json`,
+  data from `data/object-types.json` (`python -I F:/LocalExile-RE-Database/scripts/re/ot_components.py --all --json data/object-types.json`,
   about 2 minutes); without it, it assumes the base list and refuses StateMachine types.
 - **Transitionable** (`ClientInternalTransitionable` `0x1435e7d30`, slot 17 `0x1421c8e20`): u8 = state (low 7 bits,
   `+0x120`) | bit 7 (`+0x122`, transition in progress). States run **1..num_states** (.ot `Transitionable { num_states
@@ -368,7 +368,7 @@ Sent, in order: **0x20** (once per variety and level on a connection), **0x2bb**
     time is game time (a pause stops it). Rising does not depend on `/ai`: a `/spawn_mob` emerge monster rises next to
     the player at once. Types that list `num_states` (SpiderBoss, Tukohama's totem: 3) are created transitioned as
     before.
-    Live 2026-10-25 (`scripts/re/frida/trace-actions.js`, `trace-action-start.js`, `trace-skills.js`): a Gravel Eater
+    Live 2026-10-25 (`F:/LocalExile-RE-Database/scripts/re/frida/trace-actions.js`, `trace-action-start.js`, `trace-skills.js`): a Gravel Eater
     gets the basic actions 0x101 (action 0x4101, Emerge) and 0x239b (Emerge2) besides its granted skill 0x102; the
     0x1ab starts action 0x4101 (usable, result 1), the buried monster (invisible) comes out of the ground within the
     second and spits at the player.

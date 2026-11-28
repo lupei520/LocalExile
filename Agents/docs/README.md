@@ -2,7 +2,7 @@
 
 Protocol reference and reverse-engineering notes for the Path of Exile 3.29.3c client. Their code addresses and
 message ids hold for every allowed client build (`ClientBuilds.cs`); their data addresses are 3.29.3c's
-([re/tooling.md](re/tooling.md) §11). What works now is in
+(the tooling manual now lives in the reverse-engineering project). What works now is in
 [../Status.md](../Status.md), what to build next in [../Roadmap.md](../Roadmap.md). Start with
 **[protocol/00-overview.md](protocol/00-overview.md)**.
 
@@ -49,7 +49,24 @@ message ids hold for every allowed client build (`ClientBuilds.cs`); their data 
 | [re/components.md](re/components.md) ([json](re/components.json)) | every component class the client registers: pool, factory, vtables |
 | [re/object-types.md](re/object-types.md) | component list of every object type (`Metadata/...`), from the `.ot` files |
 
-How to regenerate them: [re/tooling.md](re/tooling.md) §7.
+How to regenerate them: [re/tooling.md](re/tooling.md) (the manual itself now lives in the
+reverse-engineering project).
+
+## Reverse-engineering findings
+
+The findings live in `re/`. The tools that read the client, the data they produce and the database
+compiled from these findings live in the reverse-engineering project **`F:/LocalExile-RE-Database`**
+(see [re/tooling.md](re/tooling.md)); the findings stay here, because the protocol reference and the
+roadmap cite them.
+
+| Area | Documents |
+|---|---|
+| Connections and protocol | [007 login is custom TCP](re/007-login-is-custom-tcp.md) · [008 handshake and encryption](re/008-login-handshake.md) · [009 login message set](re/009-login-messages.md) · [010 live login to instance](re/010-live-login-to-instance.md) |
+| The binary and the workshop | [003 REA/Ghidra workflow](re/003-rea-native-workflow.md) · [004 redirect and servers](re/004-redirect-and-servers.md) · [tooling](re/tooling.md) |
+| Generated client tables | [components](re/components.md) ([json](re/components.json)) · [object types](re/object-types.md) |
+| Systems | [011 level generator](re/011-level-generation.md) · [012 projectile execution](re/012-projectile-execution.md) · [013 Atlas](re/013-atlas-progress.md) · [buff descriptors](re/client-buff-descriptor-consumers.md) · [recovery timing](re/recovery-timing.md) |
+| Game rules | [ascendancy](re/ascendancy-client-3.29.3b.md) · [fracturing and mirror](re/fracturing-mirror-mechanics.md) · [Hinekora's Lock](re/hinekora-lock.md) |
+| Currency orbs vs Craft of Exile | [alchemy](re/alchemy-coe.md) · [alteration](re/alteration-coe.md) · [annulment](re/annulment-coe.md) · [augmentation](re/augmentation-coe.md) · [chance](re/chance-coe.md) · [chaos](re/chaos-coe.md) · [eldritch ember](re/eldritch-ember-coe.md) · [eldritch ichor](re/eldritch-ichor-coe.md) · [enkindling](re/enkindling-coe.md) · [exalted](re/exalted-coe.md) · [instilling](re/instilling-coe.md) · [regal](re/regal-coe.md) · [transmutation](re/transmutation-coe.md) · [vaal](re/vaal-coe.md) |
 
 ## How-to
 
@@ -64,7 +81,7 @@ Its citations of `Agents/docs/re/client-*.md` at fixed commits, and 11-skills' `
 | Doc | Content |
 |---|---|
 | [../GettingStarted.md](../GettingStarted.md) | setup from a fresh clone, third-party tools, troubleshooting |
-| [re/tooling.md](re/tooling.md) | Ghidra headless scripts, Python helpers, GGPK dump tool, Frida through REA, recipes, porting to a new client build and allowing one that needs no port (§11) |
+| [re/tooling.md](re/tooling.md) | where the reverse-engineering toolchain went: Ghidra headless scripts, Python helpers, GGPK dump tool, Frida through REA, recipes, porting to a new client build |
 | [re/client-buff-descriptor-consumers.md](re/client-buff-descriptor-consumers.md) | Mod-derived Buff descriptor ownership/transfer evidence; actual consumer and output retained as Known issues |
 | [re/011-level-generation.md](re/011-level-generation.md) | the client's level generator: stages, RNG, topology pick, tile hash, generation traces; the server port in progress |
 | [re/013-atlas-progress.md](re/013-atlas-progress.md) | Atlas completed maps without Ghidra: schema filter, `/raw`, Capstone walk, 0x1a3 / 0x1a4 |

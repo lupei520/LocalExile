@@ -169,7 +169,7 @@ Spell Cascade repeats a supported area spell in a line: one extra area per side 
 direction (`support_spell_cascade_number_of_cascades_per_side`, 1) and, with `support_spell_cascade_sideways`
 (Greater and Awakened), one per side across it. Each centre is one effective radius from the aimed point, the radius
 the hit itself uses, so area of effect scales the spacing; the support's area and damage finals stay ordinary skill
-stats. Captured from the 3.29.3b client on 2026-11-04 (`scripts/re/frida/sniff-support-geometry.js`): Reap at 28.5
+stats. Captured from the 3.29.3b client on 2026-11-04 (`F:/LocalExile-RE-Database/scripts/re/frida/sniff-support-geometry.js`): Reap at 28.5
 effective radius placed its five Awakened areas 28-29 cells apart (three along the aim, two across it), the aimed cell
 in the middle; the client draws each effect half a radius toward the caster, so the hit centres are the aim +- radius.
 `LaunchProjectile` schedules one `AreaSkillHit` per area with the use's critical roll, so overlapping areas each hit.

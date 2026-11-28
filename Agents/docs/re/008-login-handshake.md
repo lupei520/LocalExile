@@ -1,7 +1,7 @@
 # 008 — Login connection key exchange and encryption (verified 2026-10-16)
 
 Client 3.29.3c (`Client/Game.exe`, sha256 cc8aa383…), image base 0x140000000; derived on 3.29.3b (sha256 78a0e227…)
-and its addresses ported. Derived statically with the Ghidra headless project (`scripts/re/ghidra/g.sh`), cross-checked
+and its addresses ported. Derived statically with the Ghidra headless project (`F:/LocalExile-RE-Database/scripts/re/ghidra/g.sh`), cross-checked
 by an independent Python client against `GameServer.Auth` and by `LoginCryptoTests` (which patch and handshake against
 the real client image).
 

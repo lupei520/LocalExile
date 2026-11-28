@@ -2,7 +2,7 @@
 
 Code: `InstanceEntities.ObjectTypeHash`, `InstanceEntities.CreateObject`, `PlayerObject.Blob()`, `BlobWriter`
 (`src/GameServer.Core/Protocol/Instance/InstanceEntities.cs`). Tests: `InstanceEntitiesTests`. The component order and
-sizes were **traced live with Frida** (`scripts/re/frida/trace-player-blob.js`). Static reading alone got the order
+sizes were **traced live with Frida** (`F:/LocalExile-RE-Database/scripts/re/frida/trace-player-blob.js`). Static reading alone got the order
 wrong twice; see [06](06-debugging-log.md).
 
 ## 1. Object types need no registration message
@@ -98,7 +98,7 @@ first via `0x14247cdd0`, then the file's sections via `0x14247d050`, a name alre
 `client { }` blocks are appended after that, and `type+0x80` (the count the read loop uses) is the number before them.
 The parent `Metadata/Characters/Character.ot` lists `Stats, Positioned, Pathfinding, Buffs, Life, Animated, Player,
 PlayerClass, Inventories, Actor` and `client { Render, Targetable }`; with Positioned moved first that is exactly the
-live order below. `python -I scripts/re/ot_components.py --check` derives it and compares it with this table (and with
+live order below. `python -I F:/LocalExile-RE-Database/scripts/re/ot_components.py --check` derives it and compares it with this table (and with
 AreaTransition, [08](08-area-transitions.md)); [../re/object-types.md](../re/object-types.md) lists other types.
 **The live object has 12 components:**
 
@@ -127,7 +127,7 @@ Pathfinding `0x1445c6fc0`, Life `0x1445c6ed0`, Animated `0x1445c68d0`, Player `0
 `0x1445c59c0`, Actor `0x1445c7780`. Factories: `0x141e44010`, `0x141e31ad0`, `0x141e81340`, `0x141e6d6b0`, `0x141e59070`,
 `0x141e83bb0`, `0x141e22270`, `0x141e8e760`. The vtables found this way for Stats (`0x1435ab340`), Player
 (`0x1435b0650`) and Actor (`0x1435b5088`) are not the ones on the live object; the trace is authoritative. The live
-ones are subclasses that `scripts/re/ghidra/ComponentRegistry.java` now finds too (installed by functions that
+ones are subclasses that `F:/LocalExile-RE-Database/scripts/re/ghidra/ComponentRegistry.java` now finds too (installed by functions that
 also install or call the base constructor): see [../re/components.md](../re/components.md). Read sequences of every
 deserializer: [schema.md](schema.md).
 

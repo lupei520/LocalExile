@@ -21,6 +21,14 @@ Items keep the Roadmap's priority groups, and are in rough priority order within
   leagues, log a live click for the C→S message (not found statically: `0x140cc85f0` dispatches through vtable `0x1431f2cb0`), then move characters, stash tabs, gold and
   modules' saved data to the parent in one transaction.
   New systems start as modules in `Modules/Core/`. The `Game` module's parts call one another, so they are one assembly; to let a league turn one off, a part needs hooks in place of the calls into it, and then becomes its own module.
+- Build the [reverse-engineering database](../docs/dev/re-database.md): a compiled view of what the client does, in
+  three layers (what the client does, how it hangs together, what is still unknown).
+  It generalizes the C→S length table item above: the fact layer holds the client's messages and symbols, the work
+  layer holds the gaps and the searches already run, and the flow layer holds the 13 diagrams and the contract tables
+  in a shape an agent can read to draw a flowchart and a work plan for a topic.
+  The sources are already committed; no new reverse engineering is needed.
+  Built and living in the reverse-engineering project **`F:/LocalExile-RE-Database`** (schema, tools, checks); the
+  findings stay in this repository and are compiled into it.
 - Rebuild the reverse-engineering setup from a fresh clone (Ghidra import, REA, Frida) and fix whatever the guide
   misses.
 - Unnamed fields: [04](../docs/protocol/04-player-entity.md), [05](../docs/protocol/05-inventories-and-ui.md) and

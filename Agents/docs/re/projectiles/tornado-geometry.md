@@ -14,7 +14,7 @@ At `0x141a829ad`, the ordinary generator initializes `0x1419c29b0` with:
 ```
 
 It reads the mother's derived byte, not the intermediate template's incremented byte.
-The [offline reference](../../../../scripts/re/projectiles/native_tornado_rng.py) implements the noncanonical
+The [offline reference](../../../../F:/LocalExile-RE-Database/scripts/re/projectiles/native_tornado_rng.py) implements the noncanonical
 TinyMT-like uint32 transition, eight-word initialization and eight warmups.
 Native angle sampling uses 7001 discrete values, closed integer range `0..7000`:
 
