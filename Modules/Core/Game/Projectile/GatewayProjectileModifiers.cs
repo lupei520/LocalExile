@@ -15,6 +15,8 @@ public static class GatewayProjectileModifiers
         {
             extra = skillExtraProjectiles + get(Stat.NumberOfAdditionalProjectiles)
                 + get(attack ? Stat.AttacksNumberOfAdditionalProjectiles : Stat.SpellsNumberOfAdditionalProjectiles)
+                + (attack && get(Stat.SkillCanFireWandProjectiles) != 0 && WeaponTypeDamage.FamilyOf(get(Stat.MainHandWeaponType)) == "wand"
+                    ? get(Stat.WandAttacksFireAnAdditionalProjectile) : 0)
                 + (attack && WeaponIdentity.WieldingClawOrDagger(get)
                     ? get(Stat.AttackSkillAdditionalNumProjectilesWhileWieldingClawsDaggers) : 0)
                 + (get(Stat.IsTotem) != 0 ? get(Stat.TotemNumberOfAdditionalProjectiles) : 0)
@@ -25,7 +27,8 @@ public static class GatewayProjectileModifiers
         if (get(Stat.AlwaysPierce) != 0 || get(Stat.VirtualAlwaysPierce) != 0
             || attack && (get(Stat.ArrowsAlwaysPierce) != 0 || get(Stat.BaseArrowsAlwaysPierce) != 0)) pierce = -1;
         int chains = Math.Max(get(Stat.NumberOfChains), get(Stat.VirtualNumberOfChainsForProjectiles))
-            + get(Stat.NumberOfAdditionalChainsForProjectiles);
+            + get(Stat.NumberOfAdditionalChainsForProjectiles)
+            + (attack ? get(Stat.AttacksNumOfAdditionalChains) : 0);
         if (arrows) chains += get(Stat.ArrowChainsPlus);
         if (get(Stat.VirtualMaximumFrenzyCharges) is > 0 and var maximumFrenzy
             && get(Stat.CurrentFrenzyCharges) >= maximumFrenzy)
@@ -44,6 +47,7 @@ public static class GatewayProjectileModifiers
         bool forksApplyToZigZags = get(Stat.KineticBoltForksApplyToZigZags) != 0;
         int theoreticalForks = Math.Max(get(Stat.TheoreticalNumberOfForks), forkCount);
         int zigZags = Math.Max(0, get(Stat.KineticWandBaseNumberOfZigZags) + (forksApplyToZigZags ? theoreticalForks : 0));
+        bool barbedTips = get(Stat.KeystoneBarbedTips) != 0;
         var modifiers = new ProjectileModifiers
         {
             ExtraProjectiles = extra, Pierce = pierce,
@@ -53,25 +57,28 @@ public static class GatewayProjectileModifiers
             Split = Math.Max(splitTargets, get(Stat.IntermediaryProjectileNumberOfTargetsToSplitTo)),
             Returns = get(Stat.ProjectilesReturn) != 0 || attack && get(Stat.AttackProjectilesReturn) != 0
                 || get(Stat.ProjectileReturnPctChance) >= 100,
-            CannotPierce = get(Stat.CannotPierce) != 0 || get(Stat.VirtualProjectilesCannotPierce) != 0
+            CannotPierce = barbedTips || get(Stat.CannotPierce) != 0 || get(Stat.VirtualProjectilesCannotPierce) != 0
                 || !attack && get(Stat.ProjectilesFromSpellsCannotPierce) != 0,
-            CannotFork = forksApplyToZigZags || get(Stat.VirtualProjectilesCannotFork) != 0
+            CannotFork = barbedTips || forksApplyToZigZags || get(Stat.VirtualProjectilesCannotFork) != 0
                 || !attack && get(Stat.ProjectilesFromSpellsCannotFork) != 0,
-            CannotChain = get(Stat.VirtualProjectilesCannotChain) != 0 || !attack && get(Stat.ProjectilesFromSpellsCannotChain) != 0,
+            CannotChain = barbedTips || get(Stat.VirtualProjectilesCannotChain) != 0 || !attack && get(Stat.ProjectilesFromSpellsCannotChain) != 0,
             CannotSplit = get(Stat.ProjectilesCannotSplit) != 0,
             CannotReturn = get(Stat.SkillProjectilesCannotReturn) != 0
         };
-        // A declared non-primary consumer keeps quantity when the competing split is prohibited.
-        bool intrinsicCountOwnsQuantity = p.CountConsumer != ProjectileCountConsumer.Primary
-            && (p.CannotSplit || modifiers.CannotSplit);
         // An intrinsic split budget owns this conversion even when the generic stat also enables it.
-        if (!intrinsicSplitCount && !intrinsicCountOwnsQuantity
-            && get(Stat.ModifiersToNumberOfProjectilesInsteadApplyToSplitting) != 0)
+        if (!intrinsicSplitCount && get(Stat.ModifiersToNumberOfProjectilesInsteadApplyToSplitting) != 0)
         {
-            if (p.CountConsumer != ProjectileCountConsumer.Primary)
+            if (p.CountConsumer == ProjectileCountConsumer.Primary)
+            {
+                p = p with { Count = 1, Split = p.Split + Math.Max(0, extra) };
+                modifiers = modifiers with { ExtraProjectiles = 0 };
+            }
+            // Arrow Nova's payload cannot split, but its landing volley uses the supported skill's split budget.
+            else if (p.CountConsumer == ProjectileCountConsumer.Children && p.CannotSplit
+                && p.EndEmission is { Child.CannotSplit: false } && !modifiers.CannotSplit)
+                modifiers = modifiers with { ExtraProjectiles = 0, Split = modifiers.Split + Math.Max(0, extra) };
+            else if (!p.CannotSplit && !modifiers.CannotSplit)
                 throw new InvalidOperationException("Unresolved competing projectile count conversions: " + p.Id);
-            p = p with { Count = 1, Split = p.Split + Math.Max(0, extra) };
-            modifiers = modifiers with { ExtraProjectiles = 0 };
         }
         if (intrinsicSplitCount) { p = p with { Split = p.Split + extra }; modifiers = modifiers with { ExtraProjectiles = 0, Split = 0 }; }
         if (get(Stat.ProjectileDistanceOverride) is > 0 and var distance)
@@ -102,19 +109,21 @@ public static class GatewayProjectileModifiers
             PierceAllOnReturn = target.PierceAllOnReturn || get(Stat.ReturningProjectilesAlwaysPierce) != 0,
             ReturnSpeedMultiplier = target.ReturnSpeedMultiplier * Math.Max(.01, 1 + get(Stat.ReturnedProjectileSpeedPlusPct) / 100d)
         };
-        p = ContinuationControls(ProjectileParameters.Resolve(p with { ZigZags = Math.Max(p.ZigZags, zigZags) }, modifiers));
-        p = p with
+        p = ContinuationControls(ProjectileParameters.Resolve(p with
         {
+            ZigZags = Math.Max(p.ZigZags, zigZags),
             SpeedVariationPercent = Math.Clamp(get(Stat.ProjectileSpeedVariationPlusPct)
                 + get(Stat.ActiveSkillProjectileSpeedPlusPctVariationFinal) / 2, 0, 99)
-        };
+        }, modifiers));
         // Children receive already resolved continuation grants, never another count expansion.
+        if ((p.EndEmission is not null || p.TravelEmission is not null) && modifiers.ExtraProjectiles != 0)
+            modifiers = modifiers with { ExtraProjectiles = 0 };
         if (p.EndEmission is { } endEmission)
-            p = p with { EndEmission = endEmission with { Child = ContinuationControls(ProjectileParameters.Resolve(endEmission.Child,
-                modifiers with { ExtraProjectiles = 0 })) } };
+            p = p with { EndEmission = endEmission with
+                { Child = ContinuationControls(ProjectileParameters.Resolve(endEmission.Child, modifiers)) } };
         if (p.TravelEmission is { } travelEmission)
-            p = p with { TravelEmission = travelEmission with { Child = ContinuationControls(ProjectileParameters.Resolve(travelEmission.Child,
-                modifiers with { ExtraProjectiles = 0 })) } };
+            p = p with { TravelEmission = travelEmission with
+                { Child = ContinuationControls(ProjectileParameters.Resolve(travelEmission.Child, modifiers)) } };
         int locusCount = get(Stat.ModifiersToProjectileCountDoNotApply) == 0
             ? get(Stat.NumberOfProjectilesPlusPctFinalFromLocusMineSupport) : 0;
         if (locusCount != 0)
@@ -132,6 +141,16 @@ public static class GatewayProjectileModifiers
         }
         if (get(Stat.MaximumNumberOfProjectilesToFireIs1) != 0)
             p = p with { Count = Math.Min(1, p.Count) };
+        if (get(Stat.MinimumNumberOfProjectilesToFireIs1) != 0)
+            p = p.CountConsumer switch
+            {
+                ProjectileCountConsumer.Primary => p with { Count = Math.Max(1, p.Count) },
+                ProjectileCountConsumer.Children when p.EndEmission is { } e =>
+                    p with { EndEmission = e with { Child = e.Child with { Count = Math.Max(1, e.Child.Count) } } },
+                ProjectileCountConsumer.ContactAreas when p.ContactArea is { } a =>
+                    p with { ContactArea = a with { Count = Math.Max(1, a.Count) } },
+                _ => p with { Count = Math.Max(1, p.Count) },
+            };
         if (get(Stat.ProjectilesCanShotgun) != 0)
             p = p with { HitRule = new(ProjectileHitScope.Projectile) };
         return p;

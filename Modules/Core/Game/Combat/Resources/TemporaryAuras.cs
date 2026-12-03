@@ -12,8 +12,10 @@ public static partial class Game
         public bool StatsPending;
     }
     internal static readonly RuleTable<Player, TemporaryAuraState> TemporaryAuraStates = new();
+    const string GluttonyOfElementsEffect = "GluttonyOfElements";
     static readonly Dictionary<string, ushort> TimedVaalAuraBuffRows = new(StringComparer.Ordinal)
     {
+        [GluttonyOfElementsEffect] = 404,
         ["VaalClarity"] = 158,
         ["VaalGrace"] = 159,
         ["VaalDiscipline"] = 160,
@@ -41,7 +43,7 @@ public static partial class Game
         return own;
     }
 
-    static bool IsTemporaryAura(Player player, AuraCatalog.Aura aura) =>
+    internal static bool IsTemporaryAura(Player player, AuraCatalog.Aura aura) =>
         TemporaryAuraStates.TryGetValue(player, out var state) && state.Active.TryGetValue(aura.SkillId, out var current)
         && current.Aura.Buff == aura.Buff;
 
@@ -246,6 +248,11 @@ public static partial class Game
             if (!aura.AffectsSelf) continue;
             switch (aura.EffectId)
             {
+                case GluttonyOfElementsEffect:
+                    stats[Stat.BaseElementalDamageHeals] = 1;
+                    stats[Stat.CannotGainSouls] = 1;
+                    stats[Stat.ImmuneToCurses] = 1;
+                    break;
                 case "VaalClarity": stats[Stat.NoManaCost] = 1; break;
                 case "VaalDiscipline": stats[Stat.EnergyShieldRechargeNotDelayedByDamage] = 1; break;
                 case "VaalImpurityOfFire": stats[Stat.BaseImmuneToIgnite] = stats[Stat.ImmuneToIgnite] = 1; break;

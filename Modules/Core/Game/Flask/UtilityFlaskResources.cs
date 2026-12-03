@@ -26,7 +26,7 @@ public static partial class Game
         if (local.GetValueOrDefault(Stat.LocalFlaskGainChargesConsumedAsVaalSoulsOnUse) == 0
             || player.VaalSoulsRetired || player.VaalPreventionUntil > VaalResourceTime(player)
             || VaalImmortalCallActive(player, now)
-            || CharacterPlayerStats(player).GetValueOrDefault(Stat.HasSoulGainPrevention) != 0) return false;
+            || SoulGainPreventedByStats(CharacterPlayerStats(player))) return false;
         RefreshVaalSouls(player);
         int gained = 0;
         while (gained < spent && player.VaalSouls.Gain()) gained++;
@@ -45,7 +45,7 @@ public static partial class Game
         // Equal flask effects overlap at their strongest rate. Every start and expiry splits the elapsed interval.
         while (from < now)
         {
-            int rate = 0;
+            int percentRate = 0, flatRate = 0;
             double next = now;
             foreach (var effect in active)
             {
@@ -54,10 +54,12 @@ public static partial class Game
                 else
                 {
                     next = Math.Min(next, effect.Ends);
-                    rate = Math.Max(rate, effect.SelfChaosDamageLifePctPerMinute);
+                    percentRate = Math.Max(percentRate, effect.SelfChaosDamageLifePctPerMinute);
+                    flatRate = Math.Max(flatRate, effect.SelfChaosDamageFlatPerMinute);
                 }
             }
-            progress.Pending += player.PlayerMaxLife * (double)rate / 6000 * (next - from);
+            double perSecond = player.PlayerMaxLife * (double)percentRate / 6000 + flatRate / 60d;
+            progress.Pending += perSecond * (next - from);
             from = next;
         }
     }
@@ -79,15 +81,25 @@ public static partial class Game
         if (raw <= 0 || player.Closed || player.LeavingArea || player.Immune || InGracePeriod(player) || InTown(player)
             || HardcoreProgressBlocked(player) || PlayerImmunities(player, stats).Contains(type)) return;
         int Get(uint stat) => stats.GetValueOrDefault(stat);
-        double resisted = DamageModel.Mitigate(raw, Resistance(player, type), MaxResistance(player, type));
-        int damage = IncomingResourceDefences.TakenOverTime(resisted, Get, ref progress.TakenCarry,
+        int resistance = ActorScale.Saturate((long)Resistance(player, type) + Get(Stat.AdditionalChaosResistanceAgainstDamageOverTimePct));
+        double resisted = DamageModel.Mitigate(raw, resistance, MaxResistance(player, type));
+        int damage = PlayerTakenOverTime(player, resisted, Get, ref progress.TakenCarry,
             IncomingResourceDefences.LessTakenPct(player.Pools, Get), typedIncreasedPct: Get(Stat.ChaosDamageTakenPlusPct),
             finalTakenPct: Get(IncomingResourceDefences.UnhingedSaneDamageFinal));
         int life = DamagePlayerChaosOverTime(player, damage, now, stats);
+        life = PlayerDamageTaken.ApplyDissolutionLifeDamage(player, life, now, stats);
         player.PlayerLife = VaalImmortalCallLife(player, (uint)Math.Max(0, (long)player.PlayerLife - life), now);
         if (player.PlayerLife > 0) return;
         ClearUtilityFlaskDamage(player, now);
         player.InvalidateIncomingHits();
         RecordHardcoreDeath(player);
+    }
+
+    /// <summary>Grants life leech from incoming hit damage when <c>life_leech_on_damage_taken_%_permyriad</c> is active (e.g. Cinderswallow Urn).</summary>
+    public static void LeechOnHitTakenLocked(Player player, int damageTaken, double now, IReadOnlyDictionary<uint, int> stats)
+    {
+        int permyriad = stats.GetValueOrDefault(Stat.LifeLeechOnDamageTakenPctPermyriad);
+        if (permyriad <= 0 || damageTaken <= 0 || player.PlayerLife == 0 || player.Closed || player.LeavingArea) return;
+        ApplyOwnedLeechLocked(player, LeechOf(player), damageTaken * (permyriad / 10000d), 0, now);
     }
 }

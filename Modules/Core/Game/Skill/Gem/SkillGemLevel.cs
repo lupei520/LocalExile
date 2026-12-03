@@ -13,12 +13,31 @@ public static class SkillGemLevel
         (Stat.PhysicalSkillGemLevelPlus, "physical"), (Stat.FireSkillGemLevelPlus, "fire"),
         (Stat.ColdSkillGemLevelPlus, "cold"), (Stat.LightningSkillGemLevelPlus, "lightning"),
         (Stat.ChaosSkillGemLevelPlus, "chaos"), (Stat.SpellSkillGemLevelPlus, "spell"),
-        (Stat.MinionSkillGemLevelPlus, "minion"),
+        (Stat.MinionSkillGemLevelPlus, "minion"), (Stat.MeleeSkillGemLevelPlus, "melee"),
+    ];
+
+    public static readonly (uint Stat, string Tag, string RequiredTag)[] DualTaggedActiveLevelStats =
+    [
+        (Stat.PhysicalSpellSkillGemLevelPlus, "physical", "spell"),
+        (Stat.FireSpellSkillGemLevelPlus, "fire", "spell"),
+        (Stat.ColdSpellSkillGemLevelPlus, "cold", "spell"),
+        (Stat.LightningSpellSkillGemLevelPlus, "lightning", "spell"),
+        (Stat.ChaosSpellSkillGemLevelPlus, "chaos", "spell"),
     ];
 
     // "All Skill Gems" means active skill gems (PoB keyword grants_active_skill); supports have their own stat.
     public const uint AllSkillGems = Stat.AllSkillGemLevelPlus;
     public const uint NonExceptionalSupports = Stat.NonExceptionalSupportGemLevelPlus;
+    public const uint ElementalSkillGems = Stat.BaseElementalSkillGemLevelPlusIf6UniqueInfluenceAmoungEquippedNonAmuletItems;
+    public const uint ElementalSupportGems = Stat.BaseElementalSupportGemLevelPlusIf6UniqueInfluenceAmoungEquippedNonAmuletItems;
+    public static readonly string[] ElementalTags = ["fire", "cold", "lightning"];
+    public static bool HasElementalTag(SkillCatalog skills, int gemRow, int variant)
+    {
+        foreach (string tag in ElementalTags)
+            if (skills.GemHasTag(gemRow, variant, tag)) return true;
+        return false;
+    }
+
     public const uint AllSkillGemQuality = Stat.AllSkillGemQualityPlus;
 
     public static int Resolve(int intrinsic, int supportedBonus, IEnumerable<int> familyBonuses) =>
