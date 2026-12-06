@@ -26,9 +26,14 @@ static partial class Sirus
             var packet = DamagePacket.Empty;
             if (storms.Any(s => Distance(at, s.Monster.Walk.Position(now)) < 38)) packet = packet.Add(Dot(c, minion ? 10981 : 6833, minion));
             if (storms.Any(s => Distance(at, s.Monster.Walk.Position(now)) < 13)) packet = packet.Add(Dot(c, minion ? 10982 : 6834, minion));
-            if (quads.Any(q => now >= q.From && Enumerable.Range(0, 4).Any(i =>
-                KitavaActTen.LineDistance(at, q.At, (q.At.X + (int)(Math.Cos(q.Angle + (now - q.From) * .32 + i * Math.PI / 2) * 80),
-                    q.At.Y + (int)(Math.Sin(q.Angle + (now - q.From) * .32 + i * Math.PI / 2) * 80))) < 3)))
+            // The rotating arms turn about him where he is now, not about the cell he cast from: the client's beams
+            // hang off his own hand bones and travel with him, so a fixed pivot made the damage stand where he used to
+            // be. The arm count is the quad's own (four, six on Uber) — this had it hard-coded to four, so Uber's last
+            // two arms carried no degeneration at all (live 2026-12-06).
+            var pivot = Position(now);
+            if (quads.Any(q => now >= q.From && Enumerable.Range(0, q.Arms).Any(i =>
+                KitavaActTen.LineDistance(at, pivot, (pivot.X + (int)(Math.Cos(q.Angle + (now - q.From) * QuadSpin + i * Math.Tau / q.Arms) * 80),
+                    pivot.Y + (int)(Math.Sin(q.Angle + (now - q.From) * QuadSpin + i * Math.Tau / q.Arms) * 80))) < 3)))
                 packet = packet.Add(Dot(c, 10973, minion));
             if (patches.Any(g => Distance(at, g.At) <= g.Radius)) packet = packet.Add(Dot(c, 10945, minion));
             return packet;

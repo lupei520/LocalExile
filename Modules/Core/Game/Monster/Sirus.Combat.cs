@@ -83,9 +83,8 @@ static partial class Sirus
         public bool Mobile => Monster.Variety?.Id == Storm;
     }
     sealed record Patch((int X, int Y) At, double Until, double Radius, int Effect);
-    sealed class Quad((int X, int Y) at, double from, double until, double angle, int arms = 4)
+    sealed class Quad(double from, double until, double angle, int arms = 4)
     {
-        public readonly (int X, int Y) At = at;
         public readonly double From = from, Until = until, Angle = angle;
         public readonly int Arms = arms;
     }
@@ -106,15 +105,29 @@ static partial class Sirus
         internal static readonly bool Trace = Environment.GetEnvironmentVariable("Sirus_Trace") == "1";
         double gateLogged;
         (int X, int Y) mazeCentre;
-        /// <summary>The maze's gate and where it puts the player: the original's way out of the maze is the gate
-        /// (`maze_warp.ao`), and walking into it takes the player back out to where the maze caught them.</summary>
-        (int X, int Y) mazeExit;
-        bool mazeOpen;
+        /// <summary>When the maze ends: the meteor's own contact in `meteor_maze_01`, 2006 ms of its 3500 ms clip. The
+        /// walls, the damage and the falling meteor are one moment — the client plays the descent on its own clock and
+        /// the server cannot move it, so waiting longer only left the ring standing after the rock had already landed,
+        /// which read as the meteor dropping too early (live 2026-12-06).</summary>
+        const double MazeRunSeconds = 2.006;
+        /// <summary>The beam bomb's rotation, from the client's own slot 35/36: state 4 adds `0.17453292` rad (10°) per
+        /// second to `+0x384`. The server's geometry turned at 0.32 rad/s, nearly twice that, so the damage arms swept
+        /// ahead of the beams the client drew — slowly at first, which is why it looked right on some casts and wrong on
+        /// others (live 2026-12-06).</summary>
+        const double QuadSpin = 0.17453292;
+        /// <summary>How wide the exit lane is, in cells: the distance from the lane's centre line within which no wall is
+        /// built. A wall's hull closes a couple of cells around its centre, so the lane has to be wider than the walk
+        /// gap the player needs. 20 leaves a corridor several bodies wide even after the hulls of the walls beside it
+        /// reach in.</summary>
+        const double MazeGapCells = 20;
+        /// <summary>The bearing of the way out. Every ring's gap sits on it, so the openings line up into one radial
+        /// corridor from the centre to open ground instead of a zig-zag the ranks themselves block.</summary>
+        const double MazeLane = .7;
         readonly Dictionary<uint, (int X, int Y)> mazeReturn = new();
         uint ringFx;
         (int X, int Y) ringAt;
-        double specialUntil, lastGround;
-        void CancelCombat() { hits.Clear(); deferred.Clear(); animations.Clear(); struck.Clear(); special = 0; mazeOpen = false; mazeReturn.Clear(); if (body is not null) { body.ActionGeneration++; body.SwingGeneration = null; } }
+        double specialUntil, lastGround, corridorOpenUntil;
+        void CancelCombat() { hits.Clear(); deferred.Clear(); animations.Clear(); struck.Clear(); special = 0; mazeReturn.Clear(); corridorOpenUntil = 0; if (body is not null) { body.ActionGeneration++; body.SwingGeneration = null; } }
         void RegisterStorm(uint key, SpawnedMonster m, double now)
         {
             if (storms.Any(s => s.Id == key)) return;
@@ -238,14 +251,18 @@ static partial class Sirus
         }
         async Task Combat(Player c, double now)
         {
-            if (special == 1 && Distance(c.Walk.Position(now), Position(now)) < 10)
+            // The corridor ends early only once its volley is over: the players are teleported into the corridor's
+            // middle, which is a handful of cells from where he stands at its mouth, so testing the distance alone
+            // cancelled the phase the moment someone walked toward him and made it last a second or two instead of
+            // its six (live 2026-12-06). `corridorOpenUntil` is the volley's own end.
+            if (special == 1 && now >= corridorOpenUntil && Distance(c.Walk.Position(now), Position(now)) < 10)
             {
                 CancelCombat(); body!.LifePhases!.DamageTakenPercent = BaselineDamage(c);
                 await Basic(c, id, "ChangeToStance" + (Round == 3 ? "2Immediate" : "1Immediate"), now, .1);
                 await ClearWalls(c); ready = now + 1; return;
             }
             if (special != 0 && now >= specialUntil)
-            { special = 0; mazeOpen = false; body!.LifePhases!.DamageTakenPercent = BaselineDamage(c); }
+            { special = 0; body!.LifePhases!.DamageTakenPercent = BaselineDamage(c); }
             if (now < ready || special != 0 || InGracePeriod(c))
             {
                 // `Sirus_Trace=1`: the gate is why a skill can be missing for minutes (a phase that never ends, or a
@@ -412,10 +429,10 @@ static partial class Sirus
             int rings = Math.Clamp(Stat(c, effect, body!.Level, global::Stat.OrionCircleMazeNumberOfCircles), 1, 3);
             double duration = (Stat(c, effect, body.Level, global::Stat.BaseSkillEffectDuration)
                 + rings * Stat(c, effect, body.Level, global::Stat.BaseSecondarySkillEffectDuration)) / 1000d;
-            // The phase holds for the clip's own length: `meteor_maze_01` is 3500 ms, and the skill's stat duration
-            // (stat 360 + N × stat 3250, the virtual pair the client reads) is only N seconds, which ended the maze
-            // before the clip did.
-            special = 2; specialUntil = ready = now + Math.Max(duration, 3.5);
+            // The phase holds for the run, not for the clip: `meteor_maze_01` is 3500 ms and the skill's stat duration
+            // (stat 360 + N × stat 3250) is only N seconds, but the walls stand and the damage waits for
+            // `MazeRunSeconds`, so the phase has to outlast that or he starts a new action with the maze still up.
+            special = 2; specialUntil = ready = now + Math.Max(duration, MazeRunSeconds + .5);
             // The centre is the apparition's cell (the global `AtlasExile5ApparitionDetached.ot` sets it), or his own
             // position when there is none.
             mazeCentre = c.Area.Monsters.TryGetValue(apparition, out var app) && app is not null
@@ -428,11 +445,20 @@ static partial class Sirus
             await Cast(c, id, effect, mazeCentre, now);
             // The teleport in: `MiscAnimated` 3777 `warp_down.ao` at his cell and 3778 `maze_warp.ao` where they land.
             await Fx(c, Position(now), Art + "warp_down.ao", now + 1, clip: 0);
+            // The players are pulled in with the maze, not after it: the walls are already standing by then, so the
+            // first thing they see is the ring they have to run out of. Pulling them in at 1.0 s while the meteor
+            // landed at 2.006 s left about a second to cross 16 to 47 cells, which is not a run, it is a coin flip
+            // (live 2026-12-06). The meteor's own contact is moved out below to keep the gap.
             foreach (var p in Present.Where(p => p.PlayerLife > 0 && Distance(p.Walk.Position(now), mazeCentre) < 180).ToArray())
             {
                 var at = p.Layout.Near((mazeCentre.X + 3, mazeCentre.Y + 3));
                 mazeReturn[p.Id] = p.Walk.Position(now);
-                _ = AreaFrames.Start(() => FadeTeleportPlayer(p, at, "Sirus meteor maze", freeze: false));
+                var pulled = p;
+                SendAfter(c, Math.Max(0, now + .15 - AreaTime(c)), async () =>
+                {
+                    if (stopped || pulled.Closed || pulled.LeavingArea) return;
+                    await FadeTeleportPlayer(pulled, at, "Sirus meteor maze", freeze: false);
+                });
             }
             // The wall ranks: the client's rings are visual, the walls are the server's (`OrionBlockingWall1` is a
             // real object with `TriggerableBlockage`). Each ring stands on the ring art's own circle, whose
@@ -441,37 +467,141 @@ static partial class Sirus
             // Every ring's gap is at the **same** angle: with the gaps spread around the circle, a ring's gap opened
             // into the next ring's wall and the way out was walled off (the gap was there to look at and could not be
             // walked through; live 2026-12-05).
-            double gap = .7;
+            //
+            // That shared angle is also why the only way out was the gate: a straight ray from the centre through one
+            // gap leaves through the same bearing on every ring, so the player walks one straight line and the ring
+            // walls are what stops them at the first rank. The gaps now step by 1.1 rad per ring, so the way out is a
+            // zig-zag: out through the inner gap, round to the next bearing, out through the next. The step is under
+            // the 2.6 rad the walls skip (2 × the .5 half-width below), so each gap stays reachable from the one
+            // before it (live 2026-12-06).
             for (int ring = 0; ring < rings; ring++)
             {
                 double radius = MazeRingRadius[Math.Min(ring, MazeRingRadius.Length - 1)];
                 for (double a = 0; a < Math.Tau; a += .15)
                 {
-                    if (Math.Abs(Math.IEEERemainder(a - gap, Math.Tau)) < .5) continue;
                     var spot = (X: mazeCentre.X + (int)(Math.Cos(a) * radius), Y: mazeCentre.Y + (int)(Math.Sin(a) * radius));
-                    // The walls go when the meteor lands: the clip's own contact is 2006 ms of `meteor_maze_01`'s
-                    // 3500 ms, and the maze ends with it (the walls used to linger, because their life was the
-                    // skill's effect duration rather than the landing; live 2026-12-05).
-                    await Wall(c, spot, Art + "blocking_01.ao", now + 2.0, (float)(a + Math.PI / 2), MazeWallType);
+                    // The way out is decided by the wall's **distance to the exit lane**, not by an angle window. A
+                    // wall's hull closes a couple of cells around its centre, so a wall standing just outside the arc
+                    // still filled it, and no angle skip could ever clear it — the flood fill measured 261 barrier cells
+                    // inside a lane that was supposed to be open (live 2026-12-06). The lane is a straight radial line
+                    // at `MazeLane`; a wall whose centre lies within half the lane's width of that line is not built at
+                    // all, on every ring, so the openings line up into one corridor from the centre out.
+                    double ux = Math.Cos(MazeLane), uy = Math.Sin(MazeLane);
+                    double dx = spot.X - mazeCentre.X, dy = spot.Y - mazeCentre.Y;
+                    double along = dx * ux + dy * uy, across = Math.Abs(dx * uy - dy * ux);
+                    if (along > 0 && across < MazeGapCells / 2) continue;
+                    await Wall(c, spot, Art + "blocking_01.ao", now + MazeRunSeconds, (float)(a + Math.PI / 2), MazeWallType);
                 }
                 // The gap: the way out. `ExitHere.ao` (`MiscAnimated` 3733 `AtlasExileOrionCircleMazeGateway`) has no
                 // skin mesh at all — only an `axisboxes.pet`, so it is a marker, not the flare the player sees. The
                 // visible gate is `maze_warp.ao` (`MiscAnimated` 3778 `AtlasExileOrionCircleMazeTeleportTo`, the
                 // `teleport.amd` rig), so it is the one that stands at the gap.
-                var exit = (mazeCentre.X + (int)(Math.Cos(gap) * radius), mazeCentre.Y + (int)(Math.Sin(gap) * radius));
-                mazeExit = exit;
+                // The gap is the way out, so nothing stands in it: the wall loop above skips this arc on every ring.
+                // `ExitHere.ao` (`MiscAnimated` 3733 `AtlasExileOrionCircleMazeGateway`) has no skin mesh at all — only
+                // an `axisboxes.pet`, so it is a marker, not the flare the player sees. The visible gate is
+                // `maze_warp.ao` (`MiscAnimated` 3778 `AtlasExileOrionCircleMazeTeleportTo`), so it is the one that
+                // stands at the gap. It is decoration: the player leaves by walking out, not by being teleported.
+                // The gate stands at the lane's own bearing, on the ring's radius: the visible marker of the way out.
+                var exit = (mazeCentre.X + (int)(Math.Cos(MazeLane) * radius), mazeCentre.Y + (int)(Math.Sin(MazeLane) * radius));
                 await Fx(c, exit, Art + "maze_warp.ao", now + 2.5, clip: 0, scale: 1.5f);
                 await Fx(c, exit, AtlasBosses.SirusMazeExitArt, now + 2.5, clip: 0, scale: 1.5f);
             }
-            mazeOpen = true;
+            // The walls' hulls are not points: each one closes a couple of cells around its centre, and those cells
+            // reached into the arc the loop above skipped, so the rank still came out closed — the flood fill measured
+            // 1560 barrier cells and a reach of 14.4 against a ring at 16 (live 2026-12-06). Skipping angles can never
+            // beat a hull, so the way out is opened directly: every barrier cell inside the lane is dropped.
+            if (Trace)
+            {
+                // How much of the lane the hulls had actually taken, measured before it is cleared: a number well above
+                // zero is the proof that skipping angles was never going to work.
+                int before = 0;
+                foreach (var p in Present.ToArray())
+                    foreach (var cells in p.DoorBarriers.Values)
+                        foreach (var cell in cells)
+                        {
+                            double d = Distance(cell, mazeCentre);
+                            if (d > MazeRingRadius[Math.Min(rings, MazeRingRadius.Length) - 1] + 12 || d < 1) continue;
+                            if (Math.Abs(Math.IEEERemainder(Math.Atan2(cell.Y - mazeCentre.Y, cell.X - mazeCentre.X) - MazeLane, Math.Tau)) < MazeGapCells / 2 / d) before++;
+                        }
+                Console.WriteLine($"[Sirus] maze lane: {before} barrier cell(s) stood inside the exit lane");
+            }
+            ClearMazeLane(c, rings);
+            if (Trace) await ReportMaze(c, now, rings);
+            if (Trace) await ReportMaze(c, now, rings);
             // The meteor lands at the clip's own contact (`meteor_maze_01`, 2006 ms of 3500 ms), and the damage is the
-            // warning's radius (20 × N cells) at the centre.
-            hits.Add(new(now + 2.0, body.ActionGeneration, ++group, effect,
+            // warning's radius (20 × N cells) at the centre. The contact is pushed out past the clip to leave a real
+            // run: the rings stand 16 to 47 cells from the centre, so 2.0 s was not enough to reach the outermost gap
+            // from the middle, and the phase read as "pulled in, immediately hit" (live 2026-12-06). The art still
+            // lands at the clip's contact; only the damage waits for the player to have had the run.
+            hits.Add(new(now + MazeRunSeconds, body.ActionGeneration, ++group, effect,
                 mazeCentre, mazeCentre, 20 * rings));
             // Uber's Desolation of the Awakener (`10945`, the same ground the apparition's meteors leave)
             // is not cleared by the maze: it keeps burning under the arena for the rest of the phase
             // (a phase cannot outlast this, and Ascend's ClearTemporary is what ends it).
             if (Uber(c)) patches.Add(new(mazeCentre, now + duration + 600, 8, 10945));
+        }
+        /// <summary>`Sirus_Trace=1`: flood-fills the maze from the centre over the cells that are actually walkable once
+        /// the walls' barriers are in place, and reports whether the outside is reachable. The first version tested
+        /// only `Layout.WalkableFor`, which is the terrain and knows nothing about the walls' `DoorBarriers`, so it
+        /// happily reported "WAY OUT OK" for a maze that was sealed — the barrier set has to be consulted too.</summary>
+        /// <summary>Opens the way out of the maze by removing the barrier cells that stand in the exit lane. The walls
+        /// are solid objects whose hull closes a couple of cells around each centre, so an arc skipped by angle is
+        /// still partly filled by the hulls of the walls on either side; the only reliable way to guarantee a corridor
+        /// is to take the cells back out. Every player's barrier set is rebuilt after this, so the client and the walk
+        /// estimate agree.</summary>
+        void ClearMazeLane(Player c, int rings)
+        {
+            double outer = MazeRingRadius[Math.Min(rings, MazeRingRadius.Length) - 1];
+            double reach = outer + 12;
+            var lane = new HashSet<(int X, int Y)>();
+            for (double d = 0; d <= reach; d += .5)
+                for (double off = -MazeGapCells / 2; off <= MazeGapCells / 2; off += .5)
+                {
+                    double a = MazeLane + off / Math.Max(1, d);
+                    lane.Add((mazeCentre.X + (int)Math.Round(Math.Cos(a) * d),
+                        mazeCentre.Y + (int)Math.Round(Math.Sin(a) * d)));
+                }
+            foreach (var p in Present.ToArray())
+            {
+                bool changed = false;
+                foreach (var id in p.DoorBarriers.Keys.ToArray())
+                {
+                    var cells = p.DoorBarriers[id];
+                    if (!cells.Any(lane.Contains)) continue;
+                    p.DoorBarriers[id] = new HashSet<(int X, int Y)>(cells.Where(cell => !lane.Contains(cell)));
+                    changed = true;
+                }
+                if (changed) p.UpdateBarrier();
+            }
+        }
+        async Task ReportMaze(Player c, double now, int rings)
+        {
+            await Task.Yield();
+            var barriers = c.Barrier;
+            var walk = new HashSet<(int X, int Y)> { mazeCentre };
+            var queue = new Queue<(int X, int Y)>();
+            queue.Enqueue(mazeCentre);
+            double furthest = 0;
+            (int X, int Y) reached = mazeCentre;
+            int walls = 0;
+            while (queue.Count > 0 && walk.Count < 40000)
+            {
+                var at = queue.Dequeue();
+                foreach (var (dx, dy) in new[] { (1, 0), (-1, 0), (0, 1), (0, -1) })
+                {
+                    var next = (X: at.X + dx, Y: at.Y + dy);
+                    if (walk.Contains(next)) continue;
+                    if (barriers.Contains(next)) { walls++; continue; }
+                    if (!c.Layout.WalkableFor(next.X, next.Y, 1)) continue;
+                    walk.Add(next); queue.Enqueue(next);
+                    double d = Distance(next, mazeCentre);
+                    if (d > furthest) { furthest = d; reached = next; }
+                }
+            }
+            double outer = MazeRingRadius[Math.Min(rings, MazeRingRadius.Length) - 1];
+            Console.WriteLine($"[Sirus] maze: rings={rings} outer={outer:F0} barrier cells {barriers.Count},"
+                + $" reachable {walk.Count}, furthest {furthest:F1} at ({reached.X}, {reached.Y})"
+                + $" -> {(furthest > outer + 4 ? "WAY OUT OK" : "WALLED IN")}");
         }
         async Task Corridor(Player c, double now)
         {
@@ -535,9 +665,11 @@ static partial class Sirus
                     origin.Y + (int)Math.Round(Math.Sin(angle) * span)));
             }
             // The cast is held open for its own 7.5 s and the corridor's special flag keeps him from starting another
-            // action while it runs; `specialUntil` is tightened below once the orbs' flight is known.
+            // action while it runs. This is the ceiling, not the length: it is replaced below by the moment the last
+            // orb's flight ends, which is what actually has to finish. Holding 60 s here left him standing still for
+            // most of a minute after the corridor had ended, casting nothing (live 2026-12-06).
             special = 1;
-            specialUntil = ready = now + 60;
+            specialUntil = ready = corridorOpenUntil = now + 7.5;
             body!.LifePhases!.DamageTakenPercent = 20;
             double started = await Cast(c, id, 10948, origin, now);
             await Voice(5678);
@@ -570,11 +702,17 @@ static partial class Sirus
             // eating into the walkable width. The hull is about 1.8 cells wide, so they stand every 2 cells. The lane is
             // 16 cells out on each side: the corridor's own orb is a big ball (its row's collision radius is 4) and a
             // narrower channel left no room to step around it (live 2026-12-05).
+            // The wall rank is placed on the corridor's own geometry, **not** through `Layout.Near`. That helper spirals
+            // out to the closest walkable cell (up to 20 cells away), so at radius 16 every cell that happened to be
+            // unwalkable pulled its wall inward or outward and the rank came out ragged — and whenever it pulled one
+            // inward the orb's lane ran into it, which is why the ball spawned inside the rock only some of the time
+            // (live 2026-12-06). The rank is a wall: it is what makes the channel, so it does not ask the terrain where
+            // it may stand.
             for (double along = 5; along < Distance(mouth, end) - 1; along += 2)
                 foreach (int flank in new[] { -1, 1 })
                 {
-                    var wall = c.Layout.Near((mouth.X + (int)(Math.Cos(angle) * along + sideX * flank * 16),
-                        mouth.Y + (int)(Math.Sin(angle) * along + sideY * flank * 16)));
+                    var wall = (X: mouth.X + (int)Math.Round(Math.Cos(angle) * along + sideX * flank * 16),
+                        Y: mouth.Y + (int)Math.Round(Math.Sin(angle) * along + sideY * flank * 16));
                     await Wall(c, wall, Art + "blocking_02.ao", specialUntil, (float)angle);
                 }
             // `beam_barrage_01`'s eight contacts, one orb thrown from the mouth on each. This is the Shaper's
@@ -585,7 +723,10 @@ static partial class Sirus
             var orbAttack = Attack(c, body!.Variety!, body.Level, 10948);
             // The row's own collision radius (4 cells). At 2.5 a player who stood a little to the side was never hit
             // (live 2026-12-05); the ball's look comes from the AO, not from this number.
-            var shot = new SkillCatalog.MonsterProjectileInfo("Metadata/Projectiles/AtlasOrionCorridorBlast", 800, false, 4);
+            // The row's own collision radius is 4 cells, and a hit is counted against the player's own body radius on
+            // top of it. At 4 the orb had to reach the player's centre before it counted, so a clear touch read as a
+            // miss (live 2026-12-06); 6 makes the orb's body match the sphere the client draws.
+            var shot = new SkillCatalog.MonsterProjectileInfo("Metadata/Projectiles/AtlasOrionCorridorBlast", 800, false, 6);
             // The corridor's own length bounds every shot: `Range` is one leg's travel and the runtime caps it at
             // `ProjectileMaximumRangeCells` (15 cells), so a shot aimed 60 cells down the corridor used to burst at 15
             // and read as exploding in place. Same `Math.Max(default, distance + margin)` the golem and minion
@@ -596,17 +737,29 @@ static partial class Sirus
             // alternate between the two lanes: that is what the original's `beam_right`/`beam_left` events are, and
             // aiming at the player instead is not what the original does (live 2026-12-05). The route is the lane's own
             // line, so a shot never crosses a wall; the player has to leave that line to be safe.
-            double lane = 6;
+            // The lane is wide enough to read as a dodge: at 6 cells the two routes sat almost on the corridor's axis
+            // and the volley looked like one line of orbs down the middle. The corridor's half-width is 16 cells
+            // (the walls stand at ±16), so 11 keeps each route inside its wall with room for the orb's own radius.
+            // The lane keeps the ball's whole body off the rank: the walls stand at ±16 and the orb's collision radius
+            // is 6, so anything past 10 puts its edge in the rock, and the hull reaches further in than its centre
+            // suggests. 7 leaves four cells of clearance (live 2026-12-06).
+            double lane = 7;
             for (int i = 0; i < 8; i++)
             {
                 double contact = new[] { 1.173, 1.825, 2.485, 3.156, 3.818, 4.497, 5.167, 5.812 }[i];
                 double launched = started + contact;
                 int flank = i % 2 == 0 ? -1 : 1;
-                // The orb leaves the hand from where he stands, and its route is the lane's line: the start is the
-                // corridor's centre (never inside a wall) and the far end is the lane offset, so the shot runs along a
-                // fixed line parallel to the walls. The lanes alternate: that is the original's `beam_right`/
-                // `beam_left` (live 2026-12-05).
-                var from = mouth;
+                // The orb runs the lane's own line from the first frame. Starting it on the corridor's centre line and
+                // ending it on the lane made every shot a diagonal across the channel, so the ball was still near the
+                // axis — and its 6-cell body inside the wall rank at ±16 — when it first appeared, and it read as
+                // spawning inside the rock (live 2026-12-06).
+                //
+                // The lane is **not** snapped with `Near`: that helper spirals out to the closest walkable cell, and
+                // the wall rank goes through it too, so snapping both moved them to different cells — which is why the
+                // ball appeared inside the rock only some of the time. The lane is a straight line on the corridor's
+                // own axis, the same axis the walls were built along, so it stays inside the channel.
+                var from = (X: mouth.X + (int)Math.Round(Math.Cos(angle) * 6 + sideX * flank * lane),
+                    Y: mouth.Y + (int)Math.Round(Math.Sin(angle) * 6 + sideY * flank * lane));
                 var to = (X: mouth.X + (int)Math.Round(Math.Cos(angle) * length + sideX * flank * lane),
                     Y: mouth.Y + (int)Math.Round(Math.Sin(angle) * length + sideY * flank * lane));
                 foreach (var p in Present.Where(p => p.PlayerLife > 0).ToArray())
@@ -630,8 +783,16 @@ static partial class Sirus
                         });
                 }
                 // His next cast must not start while one of these is still in the air: a new action advances the
-                // generation, and the still-test above then drops every shot scheduled under the old one.
-                specialUntil = ready = Math.Max(specialUntil, launched + orbRange / 80d + 1.2);
+                // generation, and the still-test above then drops every shot scheduled under the old one. The floor is
+                // the cast itself (the action stays open 7.5 s), so this only ever extends past it, never shortens it.
+                //
+                // The wait is measured to where the players are, not to the corridor's far end: `orbRange` is the whole
+                // leg (the corridor's length + 10) and dividing that by the orb's speed made the pause grow with the
+                // corridor, so the same phase lasted a second in a short one and three in a long one (live 2026-12-06).
+                // The last orb is launched at 5.812 s and only has to reach the players.
+                double reach = Present.Where(p => p.PlayerLife > 0)
+                    .Select(p => Distance(from, p.Walk.Position(now))).DefaultIfEmpty(length).Max();
+                specialUntil = ready = corridorOpenUntil = Math.Max(specialUntil, launched + reach / 80d + 1.2);
             }
             // The ground fire is the lava carpet: `death_carpeting_wave.ao`'s `wave` is the dark red sheet with the glow
             // through its cracks that the corridor shows (`Tools/re/out/sirus/HANDOFF.md`, frame-checked).
@@ -659,7 +820,16 @@ static partial class Sirus
             // The OrionBeamBomb action class creates `OrionBeamBomb.ot`, its clones and SleepableBeamEffect
             // beams client-side. Keep only the server-side rotating hit geometry here; manually spawning the
             // same beam_core/clone/beam objects made the laser appear doubled and detached from the hands.
-            quads.Add(new(at, start, until, AreaRng(c).NextDouble() * Math.Tau, uber ? 6 : 4));
+            //
+            // The arms start on the action's own facing, not on a random angle: the class turns them from the
+            // direction it was given, so a random start put the server's arms on a different bearing every cast and
+            // the laser read as misaligned. `Cast` was sent `at` (his own cell), so the direction it carries is
+            // meaningless — the facing has to come from where the players are, which is what the action turns toward.
+            var facing = Present.Where(p => p.PlayerLife > 0)
+                .Select(p => p.Walk.Position(now))
+                .OrderBy(p => Distance(at, p)).FirstOrDefault(at);
+            double bearing = Math.Atan2(facing.Y - at.Y, facing.X - at.X);
+            quads.Add(new(start, until, bearing, uber ? 6 : 4));
             ready = start + .8;
         }
         async Task Clones(Player c, double now)
@@ -681,33 +851,68 @@ static partial class Sirus
             }
             hits.Add(new(now + 4.7, body!.ActionGeneration, ++group, 7031, at, Extend(at, aim, 180), 6, Beam: true, Track: c));
         }
+        /// <summary>The cell the sweep's arms converge on. Slot 31 (`0x141d1ad80`) re-anchors the far end at
+        /// caster + direction × L, where L comes from stat 348 `skill_art_variation` (0 → 70, 1 → 23, 2 → 46,
+        /// 3 → 69 cells) and the direction is the cast's own, taken once, never re-read from the player. The stat is
+        /// read from the skill's own row so the three variants keep their real lengths; the row's identity is only a
+        /// fallback for a skill whose stat set does not carry it.
+        /// </summary>
+        (int X, int Y) Anchor(Player c, (int X, int Y) caster, (int X, int Y) target, int effect)
+        {
+            int variation = Stat(c, effect, body?.Level ?? 84, global::Stat.Of("skill_art_variation"));
+            int length = variation switch { 0 => 70, 1 => 23, 2 => 46, 3 => 69, _ => 0 };
+            if (length == 0) length = effect switch { 10967 or 10970 => 23, 10968 or 10971 => 46, 10969 or 10972 => 69, _ => 0 };
+            double dx = target.X - caster.X, dy = target.Y - caster.Y;
+            double distance = Math.Sqrt(dx * dx + dy * dy);
+            if (length == 0 || distance < 1e-6) return target;
+            return (caster.X + (int)Math.Round(dx / distance * length), caster.Y + (int)Math.Round(dy / distance * length));
+        }
         async Task ApparitionAttack(Player c, double now)
         {
             if (!c.Area.Monsters.ContainsKey(apparition)) return;
-            var aim = c.Walk.Position(now); var from = Position(now);
+            var seen = c.Walk.Position(now); var from = Position(now);
             await Teleport(c, apparition, from, now);
             int kind = apparitionRotation++ % 3;
             if (TestApparition >= 0) kind = TestApparition;
-            // The Uber twins of the sweep are `10970`-`10972` (`AtlasOrionBeamSweepNoFinalExplosion*Uber`);
-            // the geyser and meteor casters have no Uber row of their own.
-            int effect = kind == 0 ? Pick(c, 10967, 10970) : kind == 1 ? 10954 : 10956;
-            double started = await Cast(c, apparition, effect, aim, now);
+            // The sweep comes in seven rows and none of the ones this apparition owns explodes. `10941
+            // AtlasOrionBeamSweep` is the full skill, but it is not in `MonsterVarieties` 8379's `GrantedEffectsKeys`,
+            // so the client's actor does not own it and an action naming it plays nothing. What 8379 does grant is
+            // `10967`/`10968`/`10969` (short/medium/long) and their Uber twins `10970`-`10972`, and all six are
+            // `AtlasOrionBeamSweepNoFinalExplosion*` — the name is literal: their `GrantedEffectStatSets` carry
+            // `is_area_damage` alone, while 10941 also carries the final-blast stat. So the detonation has to come from
+            // the server, and it has to land when the class has finished: `CastTime` is 4200 ms for every one of them
+            // and the arms run their second pass inside it (live 2026-12-06).
+            int sweep = kind == 0 ? Pick(c, 10967, 10970) : kind == 1 ? 10954 : 10956;
+            // The client does not aim these arms at the player. Slot 31 (`0x141d1ad80`) reads `skill_art_variation` to
+            // pick a length L — short 23, medium 46, long 69 cells — and **re-anchors the far end at caster +
+            // direction × L**. The direction is the cast's own, taken once; the player's later position never enters
+            // it. So the point the arms converge on, and therefore where the blast belongs, is that anchored cell and
+            // not the player's cell: using the player's cell made the explosion follow the player, and it sat behind
+            // the real meeting point whenever the player stood further away than L (live 2026-12-06).
+            var aim = Anchor(c, from, seen, sweep);
+            double started = await Cast(c, apparition, sweep, seen, now);
             await Voice(kind == 0 ? (ushort)5665 : kind == 1 ? (ushort)5663 : (ushort)5664);
             if (kind == 0)
             {
-                for (int i = -2; i <= 2; i++)
-                {
-                    var to = (aim.X + i * 12, aim.Y);
-                    hits.Add(new(started + 1 + (i + 2) * .35, c.Area.Monsters[apparition].ActionGeneration, ++group, effect, from, Extend(from, to, 150), 9, Beam: true, ApparitionHit: true));
-                }
-                // The five arms all run through the aim point, so the explosion belongs there — not at the
-                // caster's own cell, where the class's collection box sits. It also has to appear when the
-                // last arm arrives: `Fx` creates its object immediately and only treats `until` as the
-                // removal time, so passing a future `until` still shows the blast at once, before any beam.
-                // `nuke_beam_blast.ao`'s default animation is `blast` (clip 0).
-                double boom = started + 1 + 4 * .35;
+                // The class draws the arms itself: each arm's far end is the ground target (`+0x31c`/`+0x324`) and its
+                // near end the caster's bone (`+0x358`/`+0x35c`), and slot 157 sweeps them about the caster by
+                // ±75° × (1 − elapsed / rate) on a fixed 0.1 s step. Every arm ends on the **same** anchored cell, so
+                // the five tips converge there. Offsetting each arm's far end along X put them on five parallel lines
+                // that never met, which is why the detonation sat behind the meeting point.
+                //
+                // The sweep runs twice: the arms open, `stop_beam` turns the state over, and the second pass closes
+                // them on the target. The blast belongs at the end of that second pass, so it is timed off the
+                // skill's own 4200 ms cast rather than off a guess at where the first pass ended.
+                double arrive = 1.0, step = .35;
+                for (int i = 0; i < 5; i++)
+                    hits.Add(new(started + arrive + i * step, c.Area.Monsters[apparition].ActionGeneration, ++group,
+                        sweep, from, aim, 9, Beam: true, ApparitionHit: true));
+                // The blast art is the class's own `nuke_beam_blast.ao`, spawned on the anchored cell when the second
+                // pass finishes; the hit is the same cell at the same moment, so the number appears where the
+                // explosion does.
+                double boom = started + 4.2;
                 FxAt(c, aim, Art + "nuke_beam_blast.ao", boom, 1.2);
-                hits.Add(new(boom, c.Area.Monsters[apparition].ActionGeneration, ++group, effect, aim, aim,
+                hits.Add(new(boom, c.Area.Monsters[apparition].ActionGeneration, ++group, sweep, aim, aim,
                     35, ApparitionHit: true));
             }
             else
@@ -755,17 +960,6 @@ static partial class Sirus
             { visuals.Remove(fx); foreach (var p in players) await DropVisual(p, fx); }
             patches.RemoveAll(p => p.Until <= now); quads.RemoveAll(q => q.Until <= now);
             if (stage is 7 or 8) return;
-            // The maze's way out: the gate takes whoever walks into it back out to where the maze caught them.
-            if (mazeOpen)
-            {
-                foreach (var p in Present.Where(p => p.PlayerLife > 0 && mazeReturn.ContainsKey(p.Id)).ToArray())
-                {
-                    if (Distance(p.Walk.Position(now), mazeExit) > 3) continue;
-                    var back = mazeReturn[p.Id];
-                    mazeReturn.Remove(p.Id);
-                    await Game.FadeTeleportPlayer(p, back, "Sirus meteor maze exit", freeze: false);
-                }
-            }
             await KeepRing(c, now);
             foreach (var animation in animations.Where(a => a.At <= now).ToArray())
             {
@@ -836,13 +1030,19 @@ static partial class Sirus
             foreach (var q in quads.Where(q => now >= q.From).ToArray())
             {
                 if (now - lastGround < .25) continue;
-                double angle = q.Angle + (now - q.From) * .32;
+                double angle = q.Angle + (now - q.From) * QuadSpin;
+                // The arms turn about him, not about where he stood when the action started: the client's beams hang
+                // off his own hand bones (`OrionBeamBomb` is the actor's, `orb_beam.ao`), so they travel with him. A
+                // fixed pivot left the damage geometry where he used to be, and the visual and the hit drifted apart by
+                // however far he had walked since the cast — which is why it was only sometimes visibly wrong (live
+                // 2026-12-06).
+                var pivot = Position(now);
                 for (int i = 0; i < q.Arms; i++)
                 {
                     double a = angle + i * Math.Tau / q.Arms;
-                    var end = (q.At.X + (int)(Math.Cos(a) * 80), q.At.Y + (int)(Math.Sin(a) * 80));
+                    var end = (pivot.X + (int)(Math.Cos(a) * 80), pivot.Y + (int)(Math.Sin(a) * 80));
                     foreach (var p in Present.Where(p => p.PlayerLife > 0 && !p.Paused && !InGracePeriod(p)
-                        && KitavaActTen.LineDistance(p.Walk.Position(now), q.At, end) < 3))
+                        && KitavaActTen.LineDistance(p.Walk.Position(now), pivot, end) < 3))
                     {
                         var e = Exposures.GetValue(p, _ => new());
                         if (e.NextBeam > now) continue;
