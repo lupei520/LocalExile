@@ -10,9 +10,14 @@ static partial class Sirus
     internal const string Area = "AtlasExilesBoss5", Root = "Metadata/Monsters/AtlasExiles/",
         Body = Root + "AtlasExile5", Throne = Root + "AtlasExile5Throne", Apparition = Root + "AtlasExile5ApparitionDetached",
         Storm = "Metadata/Monsters/InvisibleFire/InvisibleFireOrionDeathZone",
-        StationaryStorm = "Metadata/Monsters/InvisibleFire/InvisibleFireOrionDeathZoneStationary";
+        StationaryStorm = "Metadata/Monsters/InvisibleFire/InvisibleFireOrionDeathZoneStationary",
+        /// <summary>The storm the apparition summons on himself with `3629 SSMOrionApparitionSummonDeathZone`
+        /// (`MonsterVarieties` 3284). Its kit is the mobile storm's minus `10981`/`10982` plus `6835`, and the summon
+        /// stat set (`3638`) puts one of them on the caster at radius `-99%`, i.e. at his own cell.</summary>
+        ApparitionStorm = "Metadata/Monsters/InvisibleFire/InvisibleFireOrionDeathZoneApparition";
     const string Art = "Metadata/Effects/Spells/monsters_effects/AtlasExiles/Orion/";
-    internal static bool IsActor(MonsterCatalog.Variety? v) => v?.Id is Body or Throne or Apparition or Storm or StationaryStorm or Kirac or Zana;
+    internal static bool IsActor(MonsterCatalog.Variety? v) =>
+        v?.Id is Body or Throne or Apparition or Storm or StationaryStorm or ApparitionStorm or Kirac or Zana;
     internal static LifePhaseGate? Phases(MonsterCatalog.Variety v) => v.Id == Body ? new([75, 50, 25]) : null;
     internal static StateMachineData? StartStates(MonsterCatalog.Variety v) => !IsActor(v) ? null
         : v.StateMachine?.Set("boss_life_bar", 0).Set("disable_life_bar", 1);

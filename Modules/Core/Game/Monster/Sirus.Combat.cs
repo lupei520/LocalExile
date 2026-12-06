@@ -104,6 +104,13 @@ static partial class Sirus
         /// server, not in the client: the client only plays the action it is sent).</summary>
         internal static readonly bool Trace = Environment.GetEnvironmentVariable("Sirus_Trace") == "1";
         double gateLogged;
+        /// <summary>When the apparition's `6832` shield runs out: `GrantedEffectStatSets` 6839 carries
+        /// `base_cannot_be_damaged` at 10000, so ten seconds. It is re-applied on his next visit, not while it holds.</summary>
+        double apparitionShieldUntil;
+        bool apparitionShieldUp;
+        /// <summary>The storm `3629` summoned for the apparition, so a visit does not stack one per skill.</summary>
+        uint apparitionStorm;
+        const double ApparitionShieldSeconds = 10.0;
         (int X, int Y) mazeCentre;
         /// <summary>When the maze ends: the meteor's own contact in `meteor_maze_01`, 2006 ms of its 3500 ms clip. The
         /// walls, the damage and the falling meteor are one moment — the client plays the descent on its own clock and
@@ -867,13 +874,77 @@ static partial class Sirus
             if (length == 0 || distance < 1e-6) return target;
             return (caster.X + (int)Math.Round(dx / distance * length), caster.Y + (int)Math.Round(dy / distance * length));
         }
+        /// <summary>Puts the apparition's own storm under him, once per visit. `3629` summons `MonsterVarieties` 3284
+        /// with `number_of_monsters_to_summon` 1 at radius `-99%`, which is his own cell; the storm is registered like
+        /// the arena's, so its pulses and its ground damage follow the same path.</summary>
+        async Task SummonApparitionStorm(Player c, double now)
+        {
+            if (apparitionStorm != 0 && c.Area.Monsters.ContainsKey(apparitionStorm)) return;
+            var at = c.Area.Monsters.TryGetValue(apparition, out var app) && app is not null
+                ? app.Walk.Position(now) : Position(now);
+            uint key = await Actor(c, ApparitionStorm, at);
+            if (key == 0) return;
+            apparitionStorm = key;
+            RegisterStorm(key, c.Area.Monsters[key], now);
+        }
+        /// <summary>Whether the apparition's shield goes up on this visit. It is re-applied only after the previous one
+        /// has run out, so he gets one ten-second window per visit rather than a fresh shield every time the controller
+        /// picks him.</summary>
+        bool ApparitionShieldReady(Player c, double now) => now >= apparitionShieldUntil;
+        /// <summary>Whether the apparition is currently untouchable. `BuffDefinitions` 1464 is `base_cannot_be_damaged`,
+        /// which the client also reads, so the server has to agree or the hits it lands are ones the player never saw
+        /// connect.</summary>
+        bool ApparitionShielded(double now) => now < apparitionShieldUntil;
+        /// <summary>Adds or removes `base_cannot_be_damaged` on the apparition through the layer `Combat` reads. The
+        /// monster's own `Mods.Effects` is fixed at spawn; `EncounterStats` is the one that can change, which is how
+        /// `MonsterAuraEffect` grants the same stat at runtime.</summary>
+        void SetApparitionShield(Player c, bool shielded)
+        {
+            if (!c.Area.Monsters.TryGetValue(apparition, out var monster) || monster is null) return;
+            uint stat = global::Stat.BaseCannotBeDamaged;
+            var next = monster.EncounterStats is { } existing
+                ? new Dictionary<uint, int>(existing) : new Dictionary<uint, int>();
+            if (shielded) next[stat] = 1; else next.Remove(stat);
+            monster.EncounterStats = next;
+        }
         async Task ApparitionAttack(Player c, double now)
         {
             if (!c.Area.Monsters.ContainsKey(apparition)) return;
             var seen = c.Walk.Position(now); var from = Position(now);
             await Teleport(c, apparition, from, now);
+            // `6832 AtlasOrionApparitionShield` is `AddBuffToTarget` with `GrantedEffectStatSets` 6839: stat 141
+            // `base_cannot_be_damaged` at 10000, i.e. `BuffDefinitions` 1464 `atlas_orion_immunity` ("You cannot be
+            // Damaged", category `Protective Shield`) for ten seconds. The apparition's `.ot` has no phase machine — its
+            // eleven states are shared with the body — so nothing in the client casts this and the controller owns the
+            // timing. It goes up as he appears, so he is untouchable while he winds up the first skill of the visit and
+            // becomes killable once he has committed to it (live 2026-12-06).
+            //
+            // The immunity is applied through `EncounterStats`, which is the layer `Combat` already reads for
+            // `BaseCannotBeDamaged` (the Divine shrine's aura uses the same one) and which can change after the monster
+            // spawned. The shield buff itself is sent too, so the client shows the same thing.
+            if (ApparitionShieldReady(c, now))
+            {
+                await Cast(c, apparition, 6832, seen, now);
+                apparitionShieldUntil = now + ApparitionShieldSeconds;
+                apparitionShieldUp = true;
+                SetApparitionShield(c, shielded: true);
+            }
             int kind = apparitionRotation++ % 3;
             if (TestApparition >= 0) kind = TestApparition;
+            // `3629 SSMOrionApparitionSummonDeathZone` is `SummonSpecificMonsters` with stat set 3638: one monster
+            // (`number_of_monsters_to_summon` 1) of `MonsterVarieties` 3284 at radius `-99%`, which puts it on the
+            // caster. It is the storm he brings with him — the mobile storm's kit minus `10981`/`10982` plus `6835` —
+            // and the controller is what calls it, since the `.ot` has no state machine. It goes out with the first
+            // skill of each visit and is retired with him (live 2026-12-06).
+            await Cast(c, apparition, 3629, seen, now);
+            // `5905 AtlasOrionFaceLastTarget` (`face_last_target`, 10 ms, no art) is how the apparition turns to the
+            // target before a skill: the action carries no direction of its own, so without it he fires at the player
+            // while still facing wherever he arrived from. The server turns him the same way it turns the body.
+            await Cast(c, apparition, 5905, seen, now);
+            // `atan2(dx, -dy)` is the angle the protocol uses (the same expression the corridor's facing uses).
+            float facing = (float)Math.Atan2(seen.X - from.X, from.Y - seen.Y);
+            await All(apparition, [InstanceProtocol.Orientation(apparition, facing)], true);
+            await SummonApparitionStorm(c, now);
             // The sweep comes in seven rows and none of the ones this apparition owns explodes. `10941
             // AtlasOrionBeamSweep` is the full skill, but it is not in `MonsterVarieties` 8379's `GrantedEffectsKeys`,
             // so the client's actor does not own it and an action naming it plays nothing. What 8379 does grant is
@@ -950,7 +1021,11 @@ static partial class Sirus
                     else await Fx(c, at, art, contact + 1.6, clip: 3);
                     hits.Add(new(contact, c.Area.Monsters[apparition].ActionGeneration, ++group,
                         kind == 1 ? 7032 : 10956, at, at, kind == 1 ? 9 : 12, ApparitionHit: true));
-                    patches.Add(new(at, contact + 8, 8, 10945));
+                    // The ground fire is `10946 AtlasOrionMeteorGroundEffectTemp`, not `10945`. Both place
+                    // `atlas_orion_meteor_ground`, but 10946 carries `base_skill_effect_duration` 6000 in its stat set
+                    // and 10945 does not — 10945 is the permanent row the *arena* uses, so the apparition's meteors
+                    // used to leave fire that never went out (live 2026-12-06). Six seconds is the skill's own length.
+                    patches.Add(new(at, contact + 6, 8, 10946));
                 }
             }
         }
@@ -959,6 +1034,10 @@ static partial class Sirus
             foreach (var fx in visuals.Where(v => v.Until <= now).ToArray())
             { visuals.Remove(fx); foreach (var p in players) await DropVisual(p, fx); }
             patches.RemoveAll(p => p.Until <= now); quads.RemoveAll(q => q.Until <= now);
+            // The apparition's shield is a ten-second window: once it is over the stat comes off, so the next visit can
+            // put it back up and the fight does not leave him permanently untouchable.
+            if (apparitionShieldUp && !ApparitionShielded(now))
+            { apparitionShieldUp = false; SetApparitionShield(c, shielded: false); }
             if (stage is 7 or 8) return;
             await KeepRing(c, now);
             foreach (var animation in animations.Where(a => a.At <= now).ToArray())

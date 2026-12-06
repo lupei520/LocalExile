@@ -35,7 +35,11 @@ static partial class Sirus
                 KitavaActTen.LineDistance(at, pivot, (pivot.X + (int)(Math.Cos(q.Angle + (now - q.From) * QuadSpin + i * Math.Tau / q.Arms) * 80),
                     pivot.Y + (int)(Math.Sin(q.Angle + (now - q.From) * QuadSpin + i * Math.Tau / q.Arms) * 80))) < 3)))
                 packet = packet.Add(Dot(c, 10973, minion));
-            if (patches.Any(g => Distance(at, g.At) <= g.Radius)) packet = packet.Add(Dot(c, 10945, minion));
+            // The patch carries the skill that placed it: the apparition's meteors leave `10946` (six seconds) while the
+            // arena's own collapse uses `10945` (permanent), and both place the same ground. Reading the damage off a
+            // fixed 10945 gave the temporary fire the permanent row's numbers (live 2026-12-06).
+            foreach (var g in patches.Where(g => Distance(at, g.At) <= g.Radius).Take(1))
+                packet = packet.Add(Dot(c, g.Effect, minion));
             return packet;
         }
 
