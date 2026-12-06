@@ -388,6 +388,9 @@ the client:
 - the arena holds several storms; touching one deals **2102-3154** damage (50 % physical, 25 % fire, 25 % chaos) plus
   **548** base physical and **1368** base fire and chaos damage per second;
 - the **maze** gains one wall ring per phase, up to three, and every ring has an exit marked by animated flares;
+- the **corridor** puts the player in its **middle**, not at its far end, and both ends are open, so the way out is
+  whichever end is nearer; its length is `|origin − him| + 75` (the client's slot 158), he stands at the mouth and the
+  ground fire is the lava carpet (`death_carpeting_wave.ao`);
 - from the page's version history: he heals to **75 %** of his maximum life at the start of his final phase (3.10.0);
   he teleports away before **Corridor Blast** and takes **80 % less damage** while casting it (3.10.0); he does not cast
   Meteor or Corridor Blast near a storm (3.10.1d), nor while his apparition is using a skill (3.10.1c); he teleports to the

@@ -217,11 +217,77 @@ particle `clone_trap_beam_length.pet` on it, sound `TripleBeam3`, screen shake 1
 | 161 | `0x141d1ea00` | a segment query (`0x141d235b0`); a hit calls slot 159 with 33 (left) / 34 (right) and derives a child action at the corridor origin |
 | 159 | `0x141d1e8f0` | sends the damage record (`0x141ea0c60`) once, guarded by `+0x32e` |
 | 160 | `0x141d1e9f0` | sets `+0x32e` only |
+| 86 | `0x141d1ec20` | serialise: the parent string (`0x141dc09a0`), then `u32` length (`+0x320`), `vec2` direction (`+0x324`/`+0x328`), `u8` ×3 (`+0x32c`/`+0x32d`/`+0x32e`), `u32` timer (`+0x330`), `vec2` landing cell (`+0x318`/`+0x31c`) |
+| 87 | `0x141d1edb0` | deserialise: the same fields in the same order (the parent's own read is guarded by `+0x11e` == 0) |
 
-No slot creates an Effect or an object, and `beam_barrage_01` has no `.act` effect clause. The corridor's projectile is
+**The landing cell cannot be sent by the server.** `0x1ab`'s reader (`0x141fe4290`) stops after the skill id and
+the sequence and never consumes a payload, so a server that appends the corridor's own bytes tore the packet stream
+and the client died on the next action (live 2026-12-05). Slots 86/87 are the action's own serialisation, read only
+for an action the **client** builds itself (`+0x11e` == 0), so the server cannot use them either. The server
+therefore casts first and then overrides the client's own choice with a later teleport: slot 31 picks a cell, slot 158
+teleports the actor there on the clip's `create_corridor` contact (461 ms), and the server's own teleport right after
+that is the last position the client sees.
+
+Two of those slots fix the geometry, and the server has to mirror them (`Sirus.Combat.cs`, `Corridor`): slot 31
+centres its 10° scan on the action's own position `+0x130` (not on the targeted entity) and stores the cell it picks
+in `+0x318`; slot 158 then teleports the actor to that cell (`0x141e34540`), faces it back down the corridor
+(`0x141e35920`) and measures `length` from where it now stands. The corridor is therefore `|origin − him| + 75` long
+and always ends 75 cells past the origin: **he stands at the mouth and the player is put at the far end**, not the
+other way round, and the eight throws run from the mouth at whatever slot 161's segment queries find.
+
+The damage is guarded, not per-beam: slot 159 tests `+0x32e`, sends one record through `0x141ea0c60` and then calls
+slot 160. Whichever query fires first — the 0.3 s corridor sweep of slot 157, or any one of the eight `beam_*`
+queries — takes the corridor's single hit, and `finish` closes the class. The travelling thing of each throw is
+likewise not a server object: slot 161 ends by deriving a child action (slot 163 `+0x518` returns it, its `+0x130` is
+written to the corridor origin and it is run), so each `beam_left`/`beam_right` spawns its own child at the origin.
+
+No slot creates an Effect or an object, and `beam_barrage_01` has no `.act` effect clause. That is what puts the
+corridor's two halves on the server: the wall objects its collector only *preloads* (`MiscObjects` 352/353
+`OrionBlockingWall1/2`, `blocking_01/02.ao`) and the orb each `beam_*` throws (`Projectiles` 857
+`Metadata/Projectiles/AtlasOrionCorridorBlast`, `death_projectile/death_projectile.ao` — `proj` is the orb and its
+trails, `impact` the `xplod.pet` burst, 800 units/s). Nothing else draws either, so a server that only sends the
+action shows the swing and an empty corridor. The corridor's projectile is
 `Projectiles` 857 `Metadata/Projectiles/AtlasOrionCorridorBlast` (`death_projectile/death_projectile.ao`, loop
 `proj`, impact `impact`, speed 800). `MiscAnimated` 3692 `AtlasExileOrionCorridorNuke` is `corridor_slash_01.ao`.
 `corridor_nuke.ao` has no `MiscAnimated` row.
+
+### The wall objects are real object types, not effects
+
+`OrionBlockingWall1/2` (`Metadata/Monsters/AtlasExiles/OrionArenaObjects/`) are **MonsterVarieties-free** object
+types: their `.ot` chain is `Metadata/Utility/InanimateObject` > the type, with the components `Positioned`,
+`Pathfinding`, `Stats`, `Buffs`, `Life`, `Animated`, `Transitionable`, `StateMachine`, `TriggerableBlockage`,
+`Render`. That last component is what blocks, and it is the only way to block: an effect object with
+`blocking_0x.ao` draws the rock and stops nothing.
+
+Two things about the create follow from the `.ot`:
+
+- **The type hash must be one the client's own register holds.** The register is built from its dat tables
+  (`0x141ec8170`), so a labyrinth door's path is *not* in it and the create throws "Unknown object type"; the wall
+  types are, because the collector's `MiscObjects` 352/353 name them.
+- **The `StateMachine` component carries one shared state** (`define_shared_state = "detonate"`), and the client
+  compares its count with the server's: a create that does not carry the type's own list throws "Number of shared
+  states is different on client and server!". The `TriggerableBlockage` is read by `0x141e47880` as a `u8` blocked
+  flag (and, only while blocked, a section count).
+
+The `.ot` also fixes the animation. `Transitionable` has `num_states = 3`: **`on_transition_to_2` plays `start` and
+queues `loop`**, `on_transition_to_3` plays `end`, and `Animated.on_end_end`/`on_end_detonate` delete the object.
+So an object *created at* state 2 never runs the handler and draws nothing, and a transition to 2 draws the `start`
+clip — the wall coming up through a burst of debris. The original shows no such burst (its walls stand and later
+vanish), so the server creates the object at state 1 and sets the animation to `loop` directly (the rig
+`blocking_slams/rig.amd` lists `detonate`(0), `end`(1), `loop`(2), `start`(3), `wait`(4); `wait` is the default).
+Removal is the server's own: the `end` clip is the collapse, so the object is deleted rather than transitioned.
+
+### The corridor's ground fire and its orbs
+
+The ground fire is `death_carpeting_wave.ao`'s `wave` — the dark red lava sheet with the glow through its cracks
+(frame-checked, `Tools/re/out/sirus/HANDOFF.md`). The neighbouring files are different things and each was tried in
+its place: `death_carpeting.ao` is the carpet **bomb's** impact (one-shot, three lava balls), `doom_geyser.ao` is the
+apparition's erupting column, and `deathzone.ao` is the arena-wide collapse storm.
+
+The orbs run **fixed routes parallel to the walls**, alternating between two lanes — that is what the clip's
+`beam_right`/`beam_left` events are, and aiming them at the player is not what the original does. The route's
+collision radius is the row's own (4 cells).
+
 
 ## The maze (10949-10953)
 
@@ -250,6 +316,28 @@ No slot creates an Effect or an object, and `beam_barrage_01` has no `.act` effe
   u32 x, y of the centre when the flag is set (the reader then builds a ring at once), then the shared entity block
   (`0x141dc09a0` / `0x141dc0bc0`), and a second one in states 2 and 3.
 - Clone `0x141d1be20`; cleanup `0x141d1c640` releases `+0x380`/`+0x388`.
+
+### What the maze's art actually is
+
+The `MiscAnimated` rows carry a radius in their last column (`__col4`): 3779/3780/3781 `meteor_100/150/200.ao`
+have 0 (the art carries its own), 3690 `maze_meteor.ao` has 200 (20 cells), 3691 `maze_meteor_impact.ao` has 400
+(40 cells) and 3734 `maze_meteor_incoming.ao` has 500 (50 cells).
+
+The ring art's own size comes from its particles: `meteor_wind_100/150/200.pet` scale to 163/258/470 units, so the
+rings stand 16, 26 and 47 cells out, and `meteor_head_*.pet` is a 112 unit sphere (an 11 cell ball) drawn with
+`nuke_Base.mat` — the blue shell that falls is that head, not a wall.
+
+`ExitHere.ao` (3733, `AtlasExileOrionCircleMazeGateway`) has **no `SkinMesh` at all**: its only content is
+`axisboxes.pet` on the `axisBoxes` bone group, so it is a marker and never the flare a player sees. The visible gate
+is `maze_warp.ao` (3778, `AtlasExileOrionCircleMazeTeleportTo`, the `teleport.amd` rig); `warp_down.ao` (3777) is the
+teleport's other half.
+
+**The client plays the maze; the server only hands it the action.** Sending the skill as an action (`0x1ab`) starts
+`OrionCircleMazeBlast`, which plays `meteor_maze_01` (3500 ms, `create_maze` at 461 ms) and builds the ring, the
+warning and the meteor itself. A server that sends the pose only and draws the ring, the warning and the impact
+itself plays the descent twice and leaves fire everywhere (live 2026-12-05). What the server keeps is the **wall
+rank** (`OrionBlockingWall1`, a real object with `TriggerableBlockage`, which is the only thing that blocks), the
+gate and the hit.
 
 ## The meteor (10942-10946)
 
