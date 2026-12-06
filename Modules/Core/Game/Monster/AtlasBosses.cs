@@ -460,8 +460,16 @@ static class AtlasBosses
         FragDreadDelayedBlastEffect, FragDreadDivineChargeEffect, FragDreadBallLightningEffect, FragDreadOffsetProjEffect,
         FragDreadDivineCallEffect, FragDreadDivineBeamEffect, FragDreadKillZoneEffect];
 
+    /// <summary>The kit one Sirus row plays. The body and the Gauntlet twin grant the whole list; the two standalone rows
+    /// grant it minus the base meteor maze (they carry the 2/3-circle rows only) and append two effects of their own, so
+    /// the kit has to be the row's own granted effects in the list's order rather than the list itself. The throne grants
+    /// nothing and plays the controller's kit, which is why it keeps the whole list instead of an empty one.</summary>
+    static int[] SirusKit(MonsterCatalog.Variety variety) =>
+        IsSirusSeated(variety) ? SirusEffects
+        : [.. SirusEffects.Where(effect => variety.GrantedEffects?.Contains(effect) == true)];
+
     internal static int[] EffectsFor(MonsterCatalog.Variety variety) =>
-        IsSirus(variety) ? SirusEffects
+        IsSirus(variety) ? SirusKit(variety)
         : IsElder(variety) ? ElderEffects
         : IsShaper(variety) ? ShaperEffects
         : IsInfiniteHunger(variety) ? HungerEffects
@@ -478,10 +486,15 @@ static class AtlasBosses
         : IsFragmentOfDread(variety) ? FragDreadEffects
         : ShaperEffects;
 
+    /// <summary>Sirus needs a band of his own: the client registers every variety's granted effects at `0x4000 + index`
+    /// itself, and his list is 36 long, so `0x4020..0x4043` would run into the client's own `0x4020..0x4023` (its
+    /// entries 32-35) and into Infinite Hunger's band. `0x4200` is free: above the bands, above the blight towers'
+    /// `0x4100+`, below the combo children's `0x4400+`. The controller itself casts through `Sirus.Native` at
+    /// `0x4000 + index`, which is the client's own registration; this band only serves the throne and the kit table.</summary>
     internal static ushort SkillBaseFor(MonsterCatalog.Variety variety) =>
         IsShaper(variety) ? (ushort)0x4000
         : IsElder(variety) ? (ushort)0x4010
-        : IsSirus(variety) ? (ushort)0x4020
+        : IsSirus(variety) ? (ushort)0x4200
         : IsInfiniteHunger(variety) ? (ushort)0x4040
         : IsBlackStar(variety) ? (ushort)0x4050
         : IsEaterOfWorlds(variety) ? (ushort)0x4060
