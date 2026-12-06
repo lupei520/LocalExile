@@ -245,6 +245,13 @@ projectiles, turned with it) is stamped by the client: live (2026-10-31) the dar
 way while the server's flew on, unseen, and could hit a player behind one.
 So the Gateway closes those cells too (`Player.ProjectileWalls` for the darts, `DoorBarriers` for the walk
 estimate).
+
+**`DoorBarriers` also reach the projectiles, through `SightBarrier`.** The projectile runtime tests a cell with
+`Player.SightBarrier.Contains(cell)` (alongside `ProjectileWalls` and the walk grid), and `Player.UpdateBarrier()`
+fills the sight set from the same `DoorBarriers` cells unless the object has its own entry in `SightDoorBarriers`.
+So a wall written into `DoorBarriers` stops shots as well as walkers; a wall that must only stop walkers gets an
+empty `SightDoorBarriers` entry. This is what Sirus's corridor walls need (their orbs fly fixed lanes between the
+wall ranks and burst on the rock when the wall is in the sight set; live 2026-12-05).
 The rig's flight clip `spine_shoot` is a `loopnoint` clip, which the `.amd` reader did not know: it dropped every rig
 with one (321 of them), so these darts had no clips in `data/projectile-clips.json` before.
 
